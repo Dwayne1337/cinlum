@@ -35,6 +35,49 @@ private fun CatalogShelf(title: String, rows: List<CatalogItem>, open: (Page) ->
 }
 
 @Composable
+fun Watchlist(model: LibraryModel, open: (Page) -> Unit) {
+    if (model.library?.servers.orEmpty().none { it.serverType == ServerType.PLEX }) {
+        Entry("Connect Plex", "Sign in to see your watchlist") { open(Page.Connect()) }
+        return
+    }
+    var refresh by remember { mutableIntStateOf(0) }
+    var filter by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<MediaType?>(null) }
+    key(refresh) {
+        Load({ model.engine.getExploreResult() }) { result ->
+            val titles = result.rows.firstOrNull { it.id == "plex-watchlist" }?.items.orEmpty()
+            if ("plex-watchlist" in result.failedRowIds) {
+                Failure("Plex watchlist unavailable.") { refresh++ }
+                return@Load
+            }
+            val visible = titles.filter { filter == null || it.mediaType == filter }
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                item {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Caption("${titles.size} saved · Plex")
+                        Spacer(Modifier.weight(1f))
+                        TextButton({ refresh++ }) { Text("Refresh") }
+                    }
+                    if (titles.isNotEmpty()) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for ((label, type) in listOf("All" to null, "Movies" to MediaType.MOVIE, "Shows" to MediaType.SHOW)) {
+                                FilterChip(selected = type == filter, onClick = { filter = type }, label = { Text(label) })
+                            }
+                        }
+                    }
+                }
+                if (titles.isEmpty()) item { Caption("Save a movie or series to see it here.") }
+                else if (visible.isEmpty()) item { Caption("No saved titles match this filter.") }
+                items(visible) { title ->
+                    Entry(title.title, listOfNotNull(title.year, title.seerrStatus).joinToString(" · ")) {
+                        open(Page.CatalogItemPage(title))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun Explore(model: LibraryModel, open: (Page) -> Unit) {
     var query by remember { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

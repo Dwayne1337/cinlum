@@ -20,6 +20,7 @@ import java.time.format.DateTimeFormatter
 internal data class Shortcut(val id: String, val page: Page, val caption: String)
 internal val shortcuts = listOf(
     Shortcut("discover", Page.Discover, "Recommendations from your servers"),
+    Shortcut("watchlist", Page.Watchlist, "Movies and shows saved on Plex"),
     Shortcut("explore", Page.Explore, "Discover titles and request media"),
     Shortcut("liveTV", Page.Live, "Channels and DVR schedule"),
     Shortcut("downloads", Page.Downloads, "Offline media and sync rules"),

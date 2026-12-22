@@ -162,7 +162,7 @@ internal fun searchMessage(hasResults: Boolean, failedServers: List<String>): St
 }
 
 @Composable
-fun Search(engine: CinlumEngine, open: (Page) -> Unit) {
+fun Search(engine: CinlumEngine, hubs: List<Hub>, open: (Page) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), shape = cardShape,
@@ -172,7 +172,12 @@ fun Search(engine: CinlumEngine, open: (Page) -> Unit) {
                 if (query.isNotEmpty()) IconButton({ query = "" }) { Icon(Icons.Outlined.Clear, "Clear search") }
             })
         val term = query.trim()
-        if (term.isNotEmpty()) key(term) {
+        if (term.isEmpty()) {
+            val suggestions = remember(hubs) {
+                hubs.flatMap { it.items }.distinctBy { it.serverId to it.id }.take(16)
+            }
+            Shelf("Suggested for you", suggestions, open)
+        } else key(term) {
             Load({ delay(350); engine.searchAllServers(term) }) { result ->
                 val sections = listOf("Movies" to result.movies, "Shows" to result.shows,
                     "Episodes" to result.episodes, "Music" to result.music).filter { it.second.isNotEmpty() }

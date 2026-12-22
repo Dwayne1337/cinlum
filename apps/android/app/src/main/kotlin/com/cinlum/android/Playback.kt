@@ -10,6 +10,9 @@ import androidx.core.util.Consumer
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -182,7 +185,8 @@ internal class PlaybackProgress(
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-fun Playback(model: LibraryModel, item: MediaItem, back: () -> Unit) {
+fun Playback(model: LibraryModel, page: Page.Play, mini: Boolean, back: () -> Unit, resize: () -> Unit) {
+    val item = page.media
     var attempt by remember { mutableIntStateOf(0) }
     key(attempt) {
         if (item.mediaType == MediaType.SHOW || item.mediaType == MediaType.SEASON) {
@@ -190,8 +194,8 @@ fun Playback(model: LibraryModel, item: MediaItem, back: () -> Unit) {
                 val resolved = model.engine.preparePlayback(item.serverId, item.id, null,
                     model.settings?.transcodeQuality ?: TranscodeQuality.ORIGINAL)
                 requireNotNull(resolved.detail).item.also { check(it.mediaType == MediaType.EPISODE) }
-            }) { episode -> PlayerScreen(model, episode, back, retry = { attempt++ }) }
-        } else PlayerScreen(model, item, back, retry = { attempt++ })
+            }) { episode -> PlayerScreen(model, page, episode, mini, resize, back, retry = { attempt++ }) }
+        } else PlayerScreen(model, page, item, mini, resize, back, retry = { attempt++ })
     }
 }
 
@@ -257,10 +261,9 @@ private fun AutomaticPictureInPicture(activity: ComponentActivity?, player: Play
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 private fun PlayerScreen(
-    model: LibraryModel, item: MediaItem,
+    model: LibraryModel, page: Page.Play, item: MediaItem, mini: Boolean, resize: () -> Unit,
     back: () -> Unit, retry: () -> Unit
 ) {
-    val page = model.navigation.lastOrNull() as? Page.Play ?: return
     val activity = LocalActivity.current as? ComponentActivity
     var inPiP by remember(activity) { mutableStateOf(activity?.isInPictureInPictureMode == true) }
     DisposableEffect(activity) {
@@ -292,6 +295,7 @@ private fun PlayerScreen(
             var fit by remember(defaults?.fit) { mutableStateOf(defaults?.fit ?: VideoFit.FIT) }
             var speed by remember { mutableDoubleStateOf(if (isMusic) 1.0 else defaults?.speed ?: 1.0) }
             var tracks by remember { mutableStateOf(Tracks.EMPTY) }
+            var playing by remember { mutableStateOf(false) }
             val controls = remember { PlaybackControls(page) }
             var panel by remember { mutableStateOf(false) }
             val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -368,6 +372,7 @@ private fun PlayerScreen(
                     }
                 }
                 val listener = object : Player.Listener {
+                    override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
                     override fun onPlaybackParametersChanged(parameters: PlaybackParameters) {
                         speed = parameters.speed.toDouble()
                     }
@@ -444,15 +449,34 @@ private fun PlayerScreen(
                         }
                     }
                 }, update = {
-                    it.video.useController = !inPiP
+                    it.video.useController = !inPiP && !mini
                     it.video.keepScreenOn = keepPlayerScreenOn(isMusic, inPiP)
                     it.render(fit, zoom)
                 }, modifier = Modifier.fillMaxSize())
-                if (!inPiP && (showBack || panel)) {
+                if (mini && !inPiP) {
+                    Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = 0.6f)),
+                        horizontalArrangement = Arrangement.SpaceEvenly) {
+                        IconButton(resize) { Icon(Icons.Default.KeyboardArrowUp, "Expand player", tint = Color.White) }
+                        TextButton({ if (player.isPlaying) player.pause() else player.play() },
+                            enabled = page.room == null) { Text(if (playing) "Pause" else "Play", color = Color.White) }
+                        IconButton(back) { Icon(Icons.Default.Close, "Close player", tint = Color.White) }
+                    }
+                }
+                if (!mini && !inPiP && (showBack || panel)) {
                     Row(Modifier.align(Alignment.TopEnd).fillMaxWidth().padding(start = 66.dp, top = 10.dp, end = 10.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(item.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, color = Color.White)
                         if (!isMusic) {
+                            IconButton(resize) { Icon(Icons.Default.KeyboardArrowDown, "Minimize player", tint = Color.White) }
+                            if (activity != null && activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+                                TextButton({
+                                    val entered = runCatching { activity.enterPictureInPictureMode(PictureInPictureParams.Builder().build()) }
+                                        .getOrDefault(false)
+                                    if (!entered) resize()
+                                }, enabled = canEnterPictureInPicture(playing, tracks.isTypeSelected(C.TRACK_TYPE_VIDEO), activity.isFinishing)) {
+                                    Text("PiP", color = Color.White)
+                                }
+                            }
                             FilledTonalButton(shape = cardShape, onClick = {
                                 fit = if (fit == VideoFit.FIT && zoom == 1f) VideoFit.FILL else VideoFit.FIT
                                 zoom = 1f
@@ -476,14 +500,14 @@ private fun PlayerScreen(
                         .background(Color(0xFF202020), cardShape).padding(horizontal = 16.dp, vertical = 8.dp),
                         color = Color.White, style = MaterialTheme.typography.labelLarge)
                 }
-                if (!inPiP) PlaybackOverlay(model, page, session, player, controls, showBack)
+                if (!mini && !inPiP) PlaybackOverlay(model, page, session, player, controls, showBack)
                 if (panel && !inPiP) {
                     PlayerOptions(player, tracks, session, isMusic, fit, zoom, speed, { fit = it },
                         { zoom = it }, { panel = false }, model, controls)
                 }
             }
         }
-        if (showBack && !inPiP) {
+        if (showBack && !inPiP && !mini) {
             FilledTonalIconButton(back, Modifier.align(Alignment.TopStart).padding(10.dp), shape = cardShape) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
             }

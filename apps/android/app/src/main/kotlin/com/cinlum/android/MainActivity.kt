@@ -106,12 +106,13 @@ sealed class Page(val title: String) {
     class CatalogItemPage(val seed: CatalogItem) : Page(seed.title)
     class Person(val person: PersonCredit, val server: String?) : Page(person.name)
     class Tools(val item: MediaItem) : Page(item.title)
-    data object Discover : Page("Discover")
+    data object Discover : Page("From your servers")
     data object Customize : Page("Customize Home")
     data object Music : Page("Now playing")
     data object Downloads : Page("Downloads")
     data object Live : Page("Live TV")
-    data object Explore : Page("Explore")
+    data object Watchlist : Page("Watchlist")
+    data object Explore : Page("Catalogs & requests")
     data object Party : Page("Watch Together")
     data object Services : Page("Services")
     data object Playlists : Page("Playlists")
@@ -158,19 +159,17 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
     BackHandler(current != null || model.tab != Tab.HOME) {
         if (current != null) back() else select(Tab.HOME)
     }
-    if (current is Page.Play) {
-        if (current.media.mediaType == MediaType.TRACK) {
-            LaunchedEffect(current) {
-                model.music.start(current, state.profile.id)
-                pop()
-                if (nav.lastOrNull() != Page.Music) nav.add(Page.Music)
-            }
-        } else {
-            LaunchedEffect(current) { model.music.stop() }
-            key(current) { Playback(model, current.media, back) }
+    if (current is Page.Play && current.media.mediaType == MediaType.TRACK) {
+        LaunchedEffect(current) {
+            model.minimizedVideo = null
+            model.music.start(current, state.profile.id)
+            pop()
+            if (nav.lastOrNull() != Page.Music) nav.add(Page.Music)
         }
         return
     }
+    val video = current as? Page.Play ?: model.minimizedVideo
+    val mini = current !is Page.Play && video != null
     var actions by remember { mutableStateOf<MediaItem?>(null) }
     actions?.let { MediaActions(it, model, state, open) { actions = null } }
     val cardActions = remember(model) { CardActions(model) { if (!model.saving) actions = it } }
@@ -178,7 +177,7 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
         val wide = maxWidth >= 760.dp && maxHeight >= 600.dp
         val compact = maxHeight < 500.dp
         val inset = if (wide) 28.dp else 20.dp
-        Row {
+        if (current !is Page.Play) Row {
             if (wide) {
                 PermanentDrawerSheet(Modifier.width(214.dp), windowInsets = WindowInsets(0)) {
                     Text("Cinlum", Modifier.padding(24.dp), style = MaterialTheme.typography.headlineMedium)
@@ -210,6 +209,11 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                         Text(title, Modifier.weight(1f),
                             style = if (current is Page.Details) MaterialTheme.typography.titleMedium
                                 else MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (current == null && model.tab == Tab.HOME) {
+                        IconButton({ open(Page.Watchlist) }) {
+                            Icon(Icons.Default.FavoriteBorder, "Watchlist")
+                        }
                     }
                     if (current == null && model.tab in listOf(Tab.HOME, Tab.LIBRARIES)) {
                         if (state.servers.isNotEmpty()) {
@@ -244,6 +248,7 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                                 Page.Downloads -> Downloads(model, open)
                                 Page.Live -> LiveTV(model, open)
                                 Page.Explore -> Explore(model, open)
+                                Page.Watchlist -> Watchlist(model, open)
                                 Page.Party -> Party(model, open)
                                 Page.Services -> Services(model)
                                 Page.Playlists -> Load({ model.engine.getPlaylists() }) { rows ->
@@ -265,7 +270,7 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                                     Tab.HOME, Tab.LIBRARIES -> Catalog(
                                         state.visibleCatalog(model.settings), model.tab, model.refreshing, compact, open)
                                     Tab.MORE -> More(model.settings, open)
-                                    Tab.SEARCH -> Search(model.engine, open)
+                                    Tab.SEARCH -> Search(model.engine, state.visibleCatalog(model.settings).hubs, open)
                                     Tab.SETTINGS -> Settings(model, state, open)
                                 }
                                 is Page.Play -> Unit
@@ -277,6 +282,33 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                 if (!wide && current == null) {
                     PhoneTabs(model.tab, compact, select, Modifier.align(Alignment.CenterHorizontally))
                 }
+            }
+        }
+        // Keep a single player composition while changing its bounds. Moving it
+        // between two navigation destinations would release ExoPlayer.
+        if (video != null) key(video) {
+            LaunchedEffect(video) {
+                if (!mini) model.minimizedVideo = null
+                model.music.stop()
+            }
+            val bounds = if (mini) Modifier.align(Alignment.BottomEnd)
+                .padding(end = 12.dp, bottom = if (wide || current != null) 16.dp else 84.dp)
+                .width(224.dp).aspectRatio(16f / 9).clip(cardShape) else Modifier.fillMaxSize()
+            Box(bounds) {
+                Playback(model, video, mini, back = {
+                    if (mini) {
+                        model.minimizedVideo = null
+                        model.reload()
+                    } else back()
+                }, resize = {
+                    if (mini) {
+                        nav.add(video)
+                        model.minimizedVideo = null
+                    } else if (nav.lastOrNull() === video) {
+                        model.minimizedVideo = video
+                        pop()
+                    }
+                })
             }
         }
     }

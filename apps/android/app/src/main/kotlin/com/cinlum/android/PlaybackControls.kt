@@ -46,11 +46,12 @@ internal class PlaybackControls(private val page: Page.Play) {
     var connected by mutableStateOf(page.room != null)
 
     fun next(model: LibraryModel, next: MediaItem) {
-        if (model.navigation.lastOrNull() !== page || page.room != null) return
+        val minimized = model.minimizedVideo === page
+        if ((!minimized && model.navigation.lastOrNull() !== page) || page.room != null) return
         model.playbackStarted(next)
-        model.navigation[model.navigation.lastIndex] = Page.Play(next, queue = queue.drop(1)).also {
-            it.deadline = sleepAt
-        }
+        val following = Page.Play(next, queue = queue.drop(1)).also { it.deadline = sleepAt }
+        if (minimized) model.minimizedVideo = following
+        else model.navigation[model.navigation.lastIndex] = following
     }
 
     @Composable
@@ -160,8 +161,13 @@ internal fun BoxScope.PlaybackOverlay(model: LibraryModel, page: Page.Play, sess
             Text("Skip " + marker.kind.name.lowercase().replace('_', ' '))
         }
     }
-    if (visible && controls.queue.isNotEmpty()) TextButton({ controls.next(model, controls.queue.first()) },
-        Modifier.align(Alignment.BottomEnd).padding(bottom = 145.dp)) { Text("Next") }
+    val next = controls.queue.firstOrNull() ?: session.nextItem
+    if (visible && next != null && page.room == null) {
+        FilledTonalButton({ controls.next(model, next) },
+            Modifier.align(Alignment.BottomEnd).padding(bottom = 145.dp)) {
+            Text(if (controls.queue.isEmpty()) "Next episode" else "Next")
+        }
+    }
     if (page.room != null && !controls.connected) Text("Room media changed or disconnected",
         Modifier.align(Alignment.TopCenter).padding(top = 80.dp))
 }
