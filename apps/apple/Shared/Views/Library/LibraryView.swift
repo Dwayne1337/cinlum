@@ -12,6 +12,10 @@ struct LibraryView: View {
     private var fixedShowRoot: Bool { section.kind == .shows && section.serverType != .plex }
     private var supportsFilters: Bool { !collectionsMode && !(folderMode && section.serverType == .plex) }
     @State private var loadToken = UUID()
+    @State private var pageTask: Task<Void, Never>?
+    @State private var totalCount: Int32?
+    @State private var loadedSection: String?
+    @State private var loadedIDs = Set<String>()
     @State private var sortBy = "title"
     @State private var sortDescending = false
     @State private var unwatchedOnly = false
@@ -22,6 +26,11 @@ struct LibraryView: View {
     @State private var folderStack: [(id: String, title: String)] = []
     @State private var selectedItem: MediaItem?
     @State private var shuffle = LibraryShuffle()
+    #if os(iOS)
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var heightClass
+    #endif
 
     private let alphabet = ["#"] + (65...90).map { String(UnicodeScalar($0)) }
 
@@ -46,7 +55,7 @@ struct LibraryView: View {
                     Image(systemName: "wifi.exclamationmark").foregroundStyle(.orange)
                     Text(error).font(.subheadline).foregroundStyle(.secondary)
                     Spacer()
-                    Button("Retry") { Task { await loadItems(offset: nextOffset ?? 0) } }.disabled(isLoading)
+                    Button("Retry") { requestPage(offset: nextOffset ?? 0) }.disabled(isLoading)
                 }.padding(16)
             }
 
@@ -66,9 +75,11 @@ struct LibraryView: View {
                         #if os(iOS)
                         GeometryReader { proxy in
                             let available = max(1, proxy.size.width - 2 * CinlumLayout.inset)
-                            let columns = max(2, Int((available + 14) / 164))
-                            let width = max(1, (available - 14 * CGFloat(columns - 1)) / CGFloat(columns))
-                            libraryGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: columns), width: width)
+                            let gap: CGFloat = 9
+                            let minimum: CGFloat = typeSize.isAccessibilitySize ? 158 : (available >= 560 && !compactBar ? 118 : 96)
+                            let columns = max(1, Int((available + gap) / (minimum + gap)))
+                            let width = (available - gap * CGFloat(columns - 1)) / CGFloat(columns)
+                            libraryGrid(columns: Array(repeating: GridItem(.flexible(), spacing: gap), count: columns), width: width)
                         }
                         #else
                         let cardWidth: CGFloat = CinlumLayout.tv(section.kind == .music ? 168 : 162, 268)
@@ -140,13 +151,23 @@ struct LibraryView: View {
         }
         .onAppear { shuffle.show(section.scopedID) }
         .onChange(of: section.scopedID) { _, id in shuffle.show(id) }
-        .onDisappear { shuffle.show(nil) }
+        .onDisappear {
+            shuffle.show(nil)
+            pageTask?.cancel()
+            loadToken = UUID()
+            isLoading = false
+        }
         .task(id: section.scopedID) {
-            folderMode = section.kind == .homeVideos
-            folderStack = []
-            collectionsMode = false
-            selectedLetter = nil
-            await loadItems()
+            if loadedSection != section.scopedID {
+                loadedSection = section.scopedID
+                folderMode = section.kind == .homeVideos
+                folderStack = []
+                collectionsMode = false
+                selectedLetter = nil
+                reload()
+            } else if items.isEmpty && !isLoading {
+                requestPage()
+            }
         }
     }
 
@@ -175,7 +196,7 @@ struct LibraryView: View {
     private func libraryGrid(columns: [GridItem], width: CGFloat? = nil) -> some View {
         let query = browseQuery
         return ScrollView {
-            LazyVGrid(columns: columns, alignment: .leading, spacing: 24) {
+            LazyVGrid(columns: columns, alignment: .leading, spacing: width == nil ? 24 : 14) {
                 ForEach(items, id: \.id) { item in
                     MediaCardView(
                         item: item,
@@ -200,71 +221,114 @@ struct LibraryView: View {
                             if query?.unwatchedOnly == true && updated.isWatched { reload() }
                         }
                     )
+                    .onAppear {
+                        guard let offset = nextOffset, loadError == nil, !isLoading,
+                              items.suffix(12).contains(where: { $0.scopedID == item.scopedID }) else { return }
+                        requestPage(offset: offset)
+                    }
                 }
             }
             .padding(.horizontal, CinlumLayout.inset)
-            .padding(.vertical, 20)
+            .padding(.vertical, width == nil ? 20 : 10)
             .blendedScrollbars()
-            if let offset = nextOffset {
-                Button(isLoading ? "Loading…" : "Load More") {
-                    Task { await loadItems(offset: offset) }
-                }
-                .disabled(isLoading)
-                .padding()
-            }
+            if isLoading { ProgressView("Loading more…").padding() }
         }
     }
 
     #if os(iOS)
+    private func libraryChip(_ title: String, _ symbol: String, active: Bool = false) -> some View {
+        Label(title, systemImage: symbol)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(active ? Color.black : Color.primary)
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(active ? accentColor : Color.primary.opacity(0.09), in: Capsule())
+            .environment(\.colorScheme, active ? .dark : colorScheme)
+            .frame(minHeight: 44).contentShape(Rectangle())
+            .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private var compactBar: Bool { heightClass == .compact && !typeSize.isAccessibilitySize }
+
     private var phoneFilterBar: some View {
-        HStack(spacing: 12) {
-            if !folderStack.isEmpty {
-                Button("Parent folder", systemImage: "arrow.up.left") {
-                    folderStack.removeLast()
-                    reload()
-                }.labelStyle(.iconOnly)
-            }
-            VStack(alignment: .leading, spacing: 3) {
+        let layout = compactBar ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+        return layout {
+            HStack(spacing: 8) {
+                if !folderStack.isEmpty {
+                    Button("Parent folder", systemImage: "arrow.up.left") {
+                        folderStack.removeLast()
+                        reload()
+                    }.labelStyle(.iconOnly).frame(width: 44, height: 44)
+                }
                 Label(appState.librarySource(section), systemImage: section.kind.libraryIcon)
-                    .font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                Text("\(items.count) \(items.count == 1 ? "item" : "items")").font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+                Text("· \(totalCount ?? Int32(items.count)) titles").fixedSize()
+                Spacer(minLength: 0)
+                shuffleButton.labelStyle(.iconOnly)
             }
-            Spacer()
-            Menu {
-                Picker("Sort by", selection: $sortBy) {
-                    Text("Title").tag("title")
-                    Text("Year").tag("year")
-                    Text("Rating").tag("rating")
-                    Text("Recently Added").tag("added")
-                    Text("Duration").tag("duration")
-                }
-                .disabled(!supportsFilters)
-                Button(sortDescending ? "Sort Ascending" : "Sort Descending", systemImage: sortDescending ? "arrow.up" : "arrow.down") {
-                    sortDescending.toggle()
-                    reload()
-                }
-                .disabled(!supportsFilters)
-                Divider()
-                if !folderMode && !collectionsMode {
-                    Menu("Starts with") {
-                        Picker("Initial", selection: $selectedLetter) {
-                            Text("All titles").tag(String?.none)
-                            ForEach(alphabet, id: \.self) { Text($0).tag(Optional($0)) }
+            .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+            .padding(.leading, CinlumLayout.inset)
+            .padding(.trailing, compactBar ? 0 : CinlumLayout.inset)
+            .frame(maxWidth: compactBar ? 240 : .infinity)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    if supportsFilters {
+                        Button {
+                            unwatchedOnly.toggle()
+                            reload()
+                        } label: {
+                            libraryChip("Unwatched", unwatchedOnly ? "checkmark" : "eye.slash", active: unwatchedOnly)
+                        }
+                        .accessibilityIdentifier("library.unwatched")
+                    }
+                    Menu {
+                        if !folderMode && !collectionsMode {
+                            Menu("Starts with") {
+                                Picker("Initial", selection: Binding(get: { selectedLetter }, set: {
+                                    selectedLetter = $0
+                                    reload()
+                                })) {
+                                    Text("All titles").tag(String?.none)
+                                    ForEach(alphabet, id: \.self) { Text($0).tag(Optional($0)) }
+                                }
+                            }
+                        }
+                        additionalFilters
+                        if collectionsMode { collectionFilter }
+                    } label: {
+                        let count = [selectedLetter != nil, favoritesOnly, folderMode].filter { $0 }.count
+                        libraryChip(count == 0 ? "Filters" : "Filters (\(count))", "line.3.horizontal.decrease", active: count > 0)
+                    }
+                    if supportsFilters {
+                        Menu {
+                            Picker("Sort by", selection: Binding(get: { sortBy }, set: {
+                                sortBy = $0
+                                reload()
+                            })) {
+                                Text("Title").tag("title")
+                                Text("Year").tag("year")
+                                Text("Rating").tag("rating")
+                                Text("Recently Added").tag("added")
+                                Text("Duration").tag("duration")
+                            }
+                            Button(sortDescending ? "Sort Ascending" : "Sort Descending",
+                                   systemImage: sortDescending ? "arrow.up" : "arrow.down") {
+                                sortDescending.toggle()
+                                reload()
+                            }
+                        } label: {
+                            libraryChip("Sort", sortDescending ? "arrow.down" : "arrow.up")
                         }
                     }
+                    Button(action: toggleCollections) {
+                        libraryChip("Collections", "square.stack", active: collectionsMode)
+                    }
                 }
-                filterControls
-            } label: {
-                let active = unwatchedOnly || favoritesOnly || folderMode || collectionsMode || selectedLetter != nil
-                Image(systemName: active ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                    .font(.title2).frame(width: 44, height: 44)
+                .buttonStyle(.plain)
+                .padding(.horizontal, CinlumLayout.inset)
             }
-            .accessibilityLabel("Sort and filter")
-            .onChange(of: sortBy) { _, _ in reload() }
-            .onChange(of: selectedLetter) { _, _ in reload() }
-            shuffleButton.labelStyle(.iconOnly).frame(width: 44, height: 44)
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         }
-        .padding(.horizontal, CinlumLayout.inset).padding(.vertical, 8)
+        .padding(.bottom, 4)
         .navigationTitle(folderStack.last?.title ?? section.title)
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -354,6 +418,11 @@ struct LibraryView: View {
             reload()
         }.disabled(!supportsFilters)
 
+        additionalFilters
+        collectionFilter
+    }
+
+    @ViewBuilder private var additionalFilters: some View {
         if section.serverType != .plex {
             filterPill("Favorites", active: favoritesOnly) {
                 favoritesOnly.toggle()
@@ -372,14 +441,18 @@ struct LibraryView: View {
                 reload()
             }
         }
+    }
 
-        filterPill("Collections", active: collectionsMode) {
-            folderStack = []
-            selectedLetter = nil
-            collectionsMode.toggle()
-            folderMode = false
-            reload()
-        }
+    private var collectionFilter: some View {
+        filterPill("Collections", active: collectionsMode, action: toggleCollections)
+    }
+
+    private func toggleCollections() {
+        folderStack = []
+        selectedLetter = nil
+        collectionsMode.toggle()
+        folderMode = false
+        reload()
     }
 
     private var shuffleButton: some View {
@@ -445,27 +518,49 @@ struct LibraryView: View {
     }
 
     private func reload() {
-        // Retire the old parent synchronously, before scheduling the next read.
-        loadToken = UUID()
-        items = []
-        nextOffset = nil
         if !supportsFilters {
             unwatchedOnly = false
             favoritesOnly = false
             sortBy = "title"
             sortDescending = false
         }
-        Task { await loadItems() }
+        requestPage()
     }
 
-    private func loadItems(offset: Int32 = 0) async {
-        if offset != 0 && (isLoading || offset != nextOffset) { return }
-        if offset == 0 { items = []; nextOffset = nil }
+    private func requestPage(offset: Int32 = 0) {
+        guard offset == 0 || (!isLoading && offset == nextOffset) else { return }
+        pageTask?.cancel()
         let token = UUID()
         loadToken = token
+        if offset == 0 {
+            items = []
+            loadedIDs = []
+            nextOffset = nil
+            totalCount = nil
+        }
         isLoading = true
         loadError = nil
-        defer { if token == loadToken { isLoading = false } }
+        pageTask = Task {
+            guard !Task.isCancelled, loadToken == token else { return }
+            await loadItems(offset: offset, token: token)
+        }
+    }
+
+    private func loadItems(offset: Int32, token: UUID) async {
+        // A server or a stale connection can outlive the UI request. Release
+        // the spinner and retire the reply even when cancellation is delayed.
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(20))
+            guard token == loadToken else { return }
+            loadToken = UUID()
+            pageTask?.cancel()
+            isLoading = false
+            loadError = "The library took too long to respond. Try again."
+        }
+        defer {
+            timeout.cancel()
+            if token == loadToken { isLoading = false }
+        }
         guard var query = browseQuery else {
             do {
                 let result = try await appState.engine.getCollections(serverId: section.serverId, libraryId: section.id)
@@ -477,10 +572,10 @@ struct LibraryView: View {
         do {
             let page = try await appState.engine.getLibraryPage(query: query)
             guard token == loadToken, !Task.isCancelled else { return }
-            var seen = Set(items.map(\.scopedID))
-            let fresh = page.items.filter { seen.insert($0.scopedID).inserted }
+            let fresh = page.items.filter { loadedIDs.insert($0.scopedID).inserted }
+            totalCount = page.totalCount ?? totalCount
+            nextOffset = fresh.isEmpty ? nil : page.nextOffset(after: offset)
             items.append(contentsOf: fresh)
-            nextOffset = page.nextOffset(after: offset)
         } catch { if token == loadToken { loadError = error.userFacingMessage } }
     }
 }

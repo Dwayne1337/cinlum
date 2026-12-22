@@ -15,6 +15,8 @@ final class MobileMpv {
     private(set) var ready = false
     private var expectsAudio = false
     private var subtitle = MpvStartupSubtitle()
+    private var pendingDrawable: CGSize?
+    private var requestedDrawable: CGSize?
 
     func start(session: PlaybackSessionInfo, settings: AppSettings, muted: Bool, paused: Bool,
                startMs: Int64, audioOnly: Bool = false) -> Bool {
@@ -92,7 +94,7 @@ final class MobileMpv {
             mpv_observe_property(mpv, 0, key, MPV_FORMAT_FLAG)
         }
         for key in ["time-pos", "duration", "audio-params/samplerate", "video-params/w", "video-params/h",
-                    "video-params/aspect", "video-params/rotate"] {
+                    "video-params/aspect", "video-params/rotate", "osd-width", "osd-height"] {
             mpv_observe_property(mpv, 0, key, MPV_FORMAT_DOUBLE)
         }
         for key in ["current-ao", "video-params/gamma"] {
@@ -128,7 +130,10 @@ final class MobileMpv {
             default: break
             }
         }
-        if ready { return false }
+        if ready {
+            if video { updateVideoOutput() }
+            return false
+        }
         if (!video || getFlag("vo-configured") == true),
            (!expectsAudio || getDouble("audio-params/samplerate") != nil),
            getDouble("time-pos") != nil {
@@ -136,6 +141,28 @@ final class MobileMpv {
             return false
         }
         return started.duration(to: .now) > .seconds(15)
+    }
+
+    // MoltenVK can keep the old swapchain after UIKit resizes the layer.
+    // Wait for two polls at the same size to skip intermediate layout frames.
+    private func updateVideoOutput() {
+        let size = layer.drawableSize
+        guard layer.superlayer != nil, size.width > 1, size.height > 1,
+              let width = numbers["osd-width"], let height = numbers["osd-height"],
+              width > 0, height > 0, size != CGSize(width: width, height: height) else {
+            pendingDrawable = nil
+            return
+        }
+        guard pendingDrawable == size else {
+            pendingDrawable = size
+            return
+        }
+        guard requestedDrawable != size else { return }
+        // Re-setting an identical vo is a no-op. A distinct label reconfigures
+        // gpu-next without reloading the file or changing the selected tracks.
+        if command(["set", "vo", "@surface-\(Int(size.width))x\(Int(size.height)):gpu-next"]) {
+            requestedDrawable = size
+        }
     }
 
     func selectSubtitle(_ selection: [String], completion: @escaping (Bool) -> Void) {
@@ -227,6 +254,8 @@ final class MobileMpv {
         handle = nil
         subtitle = MpvStartupSubtitle()
         ready = false
+        pendingDrawable = nil
+        requestedDrawable = nil
         flags.removeAll()
         numbers.removeAll()
         strings.removeAll()

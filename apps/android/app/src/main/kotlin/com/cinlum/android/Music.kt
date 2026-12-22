@@ -25,7 +25,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
-import coil.compose.AsyncImage
+import coil3.compose.AsyncImage
 
 // Keep the queue and HTTP credentials in process. No media URLs or tokens travel in intents.
 internal class MusicQueue(private val app: CinlumApplication) {

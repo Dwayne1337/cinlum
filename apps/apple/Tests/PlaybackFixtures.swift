@@ -134,16 +134,17 @@ enum PlaybackFixtures {
     static func run() async throws {
         checkMpvStall()
         try checkFormatScan()
-        for destination: SidebarDestination in [.library("A::1"), .explore, .liveTV, .downloads, .watchTogether] {
+        for destination: SidebarDestination in [.library("A::1"), .playlists, .explore, .liveTV, .downloads, .watchTogether] {
             precondition(destination.libraryPath == [destination])
         }
-        precondition(SidebarDestination.playlists.libraryPath.isEmpty && SidebarDestination.search.libraryPath.isEmpty)
+        precondition(SidebarDestination.libraries.libraryPath.isEmpty && SidebarDestination.search.libraryPath.isEmpty)
         for (tab, key): (SidebarDestination, String) in [(.liveTV, "liveTV"), (.discover, "discover"),
-                (.explore, "explore"), (.search, "search"), (.watchTogether, "watchTogether")] {
+                (.explore, "explore"), (.watchlist, "watchlist"), (.search, "search"), (.watchTogether, "watchTogether")] {
             precondition(tab.tvTab(hidden: [key]) == .home && tab.tvTab(hidden: []) == tab)
         }
         precondition(SidebarDestination.downloads.tvTab(hidden: []) == .home)
-        precondition(SidebarDestination.library("A::1").tvTab(hidden: []) == .playlists)
+        precondition(SidebarDestination.library("A::1").tvTab(hidden: []) == .libraries)
+        precondition(SidebarDestination.playlists.tvTab(hidden: []) == .libraries)
         precondition(AudioQualityPreset.kbps192.preferredBitRate == 192_000)
         precondition(AudioQualityPreset.original.preferredBitRate == 0)
         precondition(PlaybackOutput.videoOptions(hdr: true)["target-peak"] == nil)
@@ -540,13 +541,23 @@ enum PlaybackFixtures {
         }
         candidate.id = "0"
         precondition(candidate.requestTMDBID == nil && catalog.requestTMDBID == 42)
+        var feed = ExploreResult(rows: [], configured: true, failedRowIds: [])
+        precondition(feed.isSavedOnPlex("42") == false)
+        feed.failedRowIds = ["plex-watchlist"]
+        precondition(feed.isSavedOnPlex("42") == nil && !feed.suggestionsFailed)
+        feed.failedRowIds = ["plex-trending"]
+        feed.rows = [CatalogRow(id: "plex-watchlist", title: "Saved", source: .plexDiscover, items: [catalog])]
+        precondition(feed.isSavedOnPlex("42") == true && feed.isSavedOnPlex("7") == false)
+        precondition(feed.suggestionRows.isEmpty && feed.suggestionsFailed)
+        feed.rows.append(CatalogRow(id: "trending", title: "Trending", source: .seerr, items: [catalog]))
+        precondition(feed.suggestionRows.map(\.id) == ["trending"])
         let card = CatalogCard(item: catalog)
         catalog.mediaType = .show
         precondition(CatalogCard(item: catalog).id != card.id && catalog.id == card.item.id)
         var movie = MediaItem(libraryTitle: nil, id: "local", serverId: "A", serverName: "Local",
             serverType: .plex, mediaType: .movie, title: "Movie", sortTitle: nil, subtitle: nil, summary: nil,
             tagline: nil, year: 2020, contentRating: nil, rating: nil, audienceRating: nil, durationMs: 100_000,
-            viewOffsetMs: 0, isWatched: false, isFavorite: false, thumbUrl: nil, artUrl: nil, clearLogoUrl: nil,
+            viewOffsetMs: 0, isWatched: false, isFavorite: false, thumbUrl: nil, artUrl: nil, squareArtUrl: nil, clearLogoUrl: nil,
             parentId: nil, parentTitle: nil, grandparentId: nil, grandparentTitle: nil, indexNumber: nil,
             parentIndexNumber: nil, childCount: nil, leafCount: nil, viewedLeafCount: nil, studio: nil, genres: [],
             badges: .init(resolution: nil, isHdr: false, isDolbyVision: false, audioCodec: nil,
@@ -694,6 +705,7 @@ enum PlaybackFixtures {
             }
         }
         checkWatchedResults(movie)
+        try await checkDetailActions(movie, session: offline!.1)
         checkIncludedWatchChanges(movie)
         try await checkSubtitleRefresh(movie, stream: streamEN, session: offline!.1)
         try await checkDeferredRoomOffset(room: room, movie: movie, session: offline!.1)
@@ -1229,11 +1241,11 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
     }
     var queuedItems = [String]()
     override func enqueueDownloadForProfile(profileId: String, item: MediaItem, versionId: String?) async throws -> DownloadItem {
-        precondition(profileId == "A" && item.mediaType == .track && versionId == nil)
+        precondition(profileId == "A" && [.track, .episode].contains(item.mediaType) && versionId == nil)
         queuedItems.append(item.id)
         if queuedItems.count == 1 { throw CinlumError.Network(message: "Queue fixture") }
         let row = DownloadItem(id: item.id, serverId: item.serverId, itemId: item.id, title: item.title,
-            subtitle: nil, mediaType: .track, thumbUrl: nil, status: .queued, progress: 0, downloadedBytes: 0,
+            subtitle: nil, mediaType: item.mediaType, thumbUrl: nil, status: .queued, progress: 0, downloadedBytes: 0,
             totalBytes: 0, localPath: nil, errorMessage: nil, profileId: profileId, versionId: nil,
             durationMs: item.durationMs, progressOwner: nil)
         queuedRows.append(row)
@@ -1387,6 +1399,16 @@ extension PlaybackFixtures {
     }
 
     private static func checkWatchedResults(_ movie: MediaItem) {
+        var copy = movie
+        copy.serverId += "-other"
+        let duplicates = [[movie, movie], [movie, copy]].lazy.flatMap { $0 }
+        precondition(uniqueSearchSuggestions(from: duplicates) == [movie, copy])
+        let many = (0..<30).map { index in
+            var item = movie
+            item.id = String(index)
+            return item
+        }
+        precondition(uniqueSearchSuggestions(from: many) == Array(many.prefix(24)))
         var other = movie
         other.serverId = "B"
         var watched = movie
@@ -1396,7 +1418,8 @@ extension PlaybackFixtures {
         search.people = ["René", "Ari", "Rene\u{301}", "Ari", "Renée"].enumerated().map { index, name in
             PersonCredit(id: String(index), name: name, role: nil, kind: "actor", thumbUrl: nil)
         }
-        precondition(search.personNames == ["René", "Ari", "Renée"])
+        precondition(search.uniquePeople.map(\.name) == ["René", "Ari", "Renée"])
+        precondition(search.uniquePeople.map(\.id) == ["0", "1", "4"])
         library.updateWatched(watched)
         search.updateWatched(watched)
         precondition(library == [watched, other] && search.movies == library)
@@ -1548,12 +1571,33 @@ extension PlaybackFixtures {
         let direct = URL(string: "https://fixture.invalid/movie.mp4")!
         var route = AVPlaybackRoute(preferred: direct, hls: url)
         let local = AVPlaybackRoute(preferred: direct)
-        precondition(local.prefersPictureInPicture(enabled: true, audioOnly: false, shader: "none", needsConversion: false))
-        precondition(!local.prefersPictureInPicture(enabled: true, audioOnly: false, shader: "none", needsConversion: true))
-        precondition(route.prefersPictureInPicture(enabled: true, audioOnly: false, shader: "none", needsConversion: true))
-        precondition(!route.prefersPictureInPicture(enabled: false, audioOnly: false, shader: "none", needsConversion: false))
-        precondition(!route.prefersPictureInPicture(enabled: true, audioOnly: true, shader: "none", needsConversion: false))
-        precondition(!route.prefersPictureInPicture(enabled: true, audioOnly: false, shader: "anime", needsConversion: false))
+        var pipSession = session
+        pipSession.isOffline = false
+        pipSession.audioStreams = [stream]
+        pipSession.subtitleStreams = [subtitle] // external sidecar
+        func preferPiP(_ target: AVPlaybackRoute, conversion: Bool) -> Bool {
+            target.prefersPictureInPicture(enabled: true, audioOnly: false, shader: "none",
+                                           needsConversion: conversion, session: pipSession)
+        }
+        precondition(preferPiP(local, conversion: false))
+        precondition(!preferPiP(local, conversion: true))
+        precondition(preferPiP(route, conversion: true))
+        precondition(!route.prefersPictureInPicture(enabled: false, audioOnly: false, shader: "none",
+                                                   needsConversion: false, session: pipSession))
+        precondition(!route.prefersPictureInPicture(enabled: true, audioOnly: true, shader: "none",
+                                                   needsConversion: false, session: pipSession))
+        precondition(!route.prefersPictureInPicture(enabled: true, audioOnly: false, shader: "anime",
+                                                   needsConversion: false, session: pipSession))
+        pipSession.subtitleStreams[0].isExternal = false
+        precondition(!preferPiP(route, conversion: true))
+        precondition(preferPiP(route, conversion: false))
+        pipSession.subtitleStreams = []
+        var alternate = stream
+        alternate.id = "alternate"
+        pipSession.audioStreams.append(alternate)
+        precondition(!preferPiP(route, conversion: true))
+        let other = AVPlaybackRoute(hls: URL(string: "https://fixture.invalid/other.m3u8"))
+        precondition(preferPiP(other, conversion: true))
         var edition = session
         edition.versionId = "second"
         edition.isOffline = false
@@ -1574,7 +1618,16 @@ extension PlaybackFixtures {
         precondition(restoredChoice() == .automatic)
         edition.subtitleStreams = [subtitle]
         edition.subtitleStreams[0].isExternal = false
-        precondition(restoredChoice() == .automatic)
+        precondition(restoredChoice() == .plex(subtitle.id))
+        let pip = PlexHLS(url, restarting: true)!
+        let converted = pip.pictureInPictureURL(audioID: "17", subtitleID: "23")!
+        let fields = URLComponents(url: converted, resolvingAgainstBaseURL: false)!.queryItems!
+        precondition(fields.contains(URLQueryItem(name: "audioStreamID", value: "17")))
+        precondition(fields.contains(URLQueryItem(name: "subtitleStreamID", value: "23")))
+        precondition(fields.contains(URLQueryItem(name: "subtitles", value: "burn")))
+        precondition(pip.pictureInPictureURL(audioID: nil, subtitleID: "23&path=other") == nil)
+        let off = pip.pictureInPictureURL(audioID: nil, subtitleID: nil)!
+        precondition(off.absoluteString.contains("subtitleStreamID=0") && !off.absoluteString.contains("subtitles=burn"))
         edition.subtitleStreams = [subtitle]
         precondition(route.reloadURL(burning: nil) == direct && route.hasFallback)
         precondition(route.takeFallback() == url && !route.hasFallback)
@@ -1622,6 +1675,48 @@ extension PlaybackFixtures {
         for (name, value) in [("subtitleStreamID", "42"), ("mediaIndex", "2"), ("directStream", "0"), ("subtitles", "burn")] {
             precondition(query.contains(URLQueryItem(name: name, value: value)))
         }
+    }
+
+    @MainActor
+    private static func checkDetailActions(_ movie: MediaItem, session: PlaybackSessionInfo) async throws {
+        let engine = FeedFixtureEngine(noHandle: .init())
+        let state = AppState(engine: engine, settings: AppState.defaultSettings())
+        state.activeProfile = try engine.activeProfile()
+        var playback = session
+        playback.resumePositionMs = 42_000
+        await engine.responses.setPlayback(PreparedPlayback(detail: nil, session: playback))
+        await state.launchPlayback(serverId: movie.serverId, itemId: movie.id, item: movie, fromBeginning: true)
+        precondition(state.activeVideoSession?.resumePositionMs == 0)
+        await state.launchPlayback(serverId: movie.serverId, itemId: movie.id, item: movie)
+        precondition(state.activeVideoSession?.resumePositionMs == 42_000)
+
+        var season = movie
+        season.mediaType = .season
+        season.viewOffsetMs = 0
+        season.isWatched = false
+        season.viewedLeafCount = 0
+        precondition(season.canMarkWatched && !season.canMarkUnwatched && !season.canDownload)
+        season.viewedLeafCount = 1
+        precondition(season.canMarkUnwatched)
+        var first = movie
+        first.mediaType = .episode
+        first.parentId = season.id
+        first.id = "episode-1"
+        var second = first
+        second.id = "episode-2"
+        var other = first
+        other.serverId = "another-server"
+        var foreign = second
+        foreign.parentId = "another-season"
+        let items = [movie, other, first, foreign, second, first]
+        precondition(season.seasonEpisodes(in: items) == [first, second])
+        precondition(movie.seasonEpisodes(in: items).isEmpty)
+        let owner = ProgressOwner(profileId: "A", serverId: movie.serverId, account: "fixture")
+        await state.enqueueSeason(season, episodes: items, action: .init(revision: UUID(), owner: owner))
+        precondition(engine.queuedItems.isEmpty)
+        await state.enqueueSeason(season, episodes: items, action: .init(revision: state.profileRevision, owner: owner))
+        precondition(engine.queuedItems == [first.id, second.id])
+        precondition(state.errorBanner?.contains("1 of 2 episodes") == true && state.downloads.map(\.itemId) == [second.id])
     }
 
     @MainActor

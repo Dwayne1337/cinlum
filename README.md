@@ -29,7 +29,17 @@ The desktop app is built in Rust with GPUI. iPhone, iPad, and Apple TV use Swift
 - **An app that fits your setup.** System, light, dark, and OLED appearances, with preferences remembered per profile.
 - **Open source.** The app is GPL-3.0-only. The source, build scripts, dependency credits, and release process live here.
 
-Features vary by platform. On Android, open **More** for downloads, playlists, live TV, discovery and Watch Together. Downloads support offline playback and watch history sync. Saved rules do not yet schedule downloads. DVR listings are read-only.
+Features vary by platform. On Android, open **Library** and scroll to **Media & Social** for downloads, playlists, live TV, discovery and Watch Together. Downloads support offline playback and watch history sync. Saved rules do not yet schedule downloads. DVR listings are read-only.
+
+### Finding shows and using the player
+
+- On iPhone, iPad and Android, **Home** opens directly on your shelves. Open **From Your Servers** to swipe through recommendations, start playback or see **Details**.
+- Open **Search** with the field empty to browse recommendations from your servers and connected catalogs. Select a person to see their movies and shows, or a catalog title to look for copies in your libraries.
+- Find **Watchlist** in the tab bar on iPhone and Android phones, the sidebar on iPad and wide Android screens, or the Apple TV tabs. Sign in to Plex to see saved titles. The **Movies** and **Shows** filters apply to this list.
+- Open **Library** on iPhone and Android, **Libraries** on Apple TV or the iPad sidebar for **Playlists**. In a library, apply **Unwatched** and scroll to load further pages automatically.
+- On an episode page, select the series name to browse all seasons or the season and episode label to open that season. On iPhone, iPad and Android, choose a season under **Episodes** to switch the list in place. Use **Read more** to expand a long synopsis.
+- On iPhone, iPad and Android, tap the video to show the controls. The down arrow keeps it playing while you browse. Use **Next episode** when another episode is available, even with autoplay off. Playback controls in a Watch Together room depend on your role.
+- Use **Picture in Picture** to watch outside the app on supported devices. Some Plex files require server conversion for system PiP. For original audio and subtitle choices while browsing, use the in-app mini player.
 
 ### Buffer Ahead and Buffer Behind
 

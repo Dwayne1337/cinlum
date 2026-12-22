@@ -50,7 +50,9 @@ def resolve(destination, write_locks=False):
     command = [wrapper, "--no-daemon", "--console=plain", "-I", "../../scripts/android-dependencies.init.gradle",
                ":app:cinlumDependencyInventory"]
     if write_locks:
-        command.append("--write-locks")
+        # The notice inventory only resolves runtime classpaths. Regenerate
+        # compile and lint configurations too, or Gradle will pin two versions.
+        command.extend([":app:dependencies", "--write-locks"])
     subprocess.check_call(command, cwd=ROOT / "apps/android", env=env)
 
 

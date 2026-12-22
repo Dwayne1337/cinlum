@@ -96,8 +96,6 @@ pub struct FloatingPlayer {
     error: Option<String>,
     skip: Option<(SkipIdentity, crate::state::ActiveSkipPrompt)>,
     playing: bool,
-    zoom: f64,
-    fit: VideoFit,
     show_controls: bool,
     last_interaction: Instant,
     focus_handle: FocusHandle,
@@ -108,8 +106,6 @@ impl FloatingPlayer {
         app: Entity<CinlumApp>,
         frame: Option<Arc<RenderImage>>,
         playing: bool,
-        zoom: f64,
-        fit: VideoFit,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -161,8 +157,6 @@ impl FloatingPlayer {
                                     v.current_frame.clone(),
                                     v.error.clone(),
                                     v.is_playing,
-                                    v.zoom,
-                                    v.fit_mode,
                                     v.visible_skip().zip(v.active_skip_key.as_ref()).map(
                                         |(prompt, key)| {
                                             (
@@ -177,7 +171,7 @@ impl FloatingPlayer {
                                 )
                             })
                         });
-                        if let Some((changed, frame, error, playing, zoom, fit, skip)) = snapshot {
+                        if let Some((changed, frame, error, playing, skip)) = snapshot {
                             let controls = !playing
                                 || error.is_some()
                                 || this.last_interaction.elapsed() < Duration::from_secs(2);
@@ -188,16 +182,12 @@ impl FloatingPlayer {
                                 || this.skip != skip
                                 || this.error != error
                                 || this.playing != playing
-                                || this.zoom != zoom
-                                || this.fit != fit
                                 || this.show_controls != controls
                             {
                                 this.frame = frame;
                                 this.skip = skip;
                                 this.error = error;
                                 this.playing = playing;
-                                this.zoom = zoom;
-                                this.fit = fit;
                                 this.show_controls = controls;
                                 cx.notify();
                             }
@@ -218,8 +208,6 @@ impl FloatingPlayer {
             error: None,
             skip: None,
             playing,
-            zoom,
-            fit,
             show_controls: true,
             last_interaction: Instant::now(),
             focus_handle,
@@ -271,8 +259,8 @@ impl Render for FloatingPlayer {
             }
             surface.sync_layout(
                 crate::mpv_surface::VideoLayoutParams {
-                    fit: self.fit,
-                    zoom: self.zoom,
+                    fit: VideoFit::Fit,
+                    zoom: 1.0,
                     video_aspect,
                     corner_radius: 10.0,
                 },
@@ -375,8 +363,8 @@ impl Render for FloatingPlayer {
                         el.when_some(self.frame.clone(), |el, frame| {
                             el.child(super::player::video_image(
                                 frame,
-                                self.fit,
-                                self.zoom,
+                                VideoFit::Fit,
+                                1.0,
                                 video_aspect,
                                 window.viewport_size().width.into(),
                                 window.viewport_size().height.into(),

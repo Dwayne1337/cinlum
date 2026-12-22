@@ -5,6 +5,13 @@ import org.junit.Test
 import uniffi.cinlum_core.MediaType
 
 class MediaActionsTest {
+    @Test fun synopsisTogglesOnlyIfThereAreMoreThanTwoSentences() {
+        assertNull(synopsisPreview("One short sentence."))
+        assertNull(synopsisPreview("Er kommt. Sie geht!   "))
+        assertEquals("Er kommt. Sie geht!", synopsisPreview("Er kommt. Sie geht! Und dann?"))
+        assertEquals("First? Second.", synopsisPreview("First? Second.\nThird."))
+    }
+
     @Test fun actionsDependOnPlayableAndWatchableTypes() {
         assertTrue(MediaType.EPISODE.canPlay)
         assertTrue(MediaType.EPISODE.canMarkWatched)
@@ -26,6 +33,10 @@ class MediaActionsTest {
     }
 
     @Test fun phonePinchCatchesHoldsAndReleasesFillLikeIos() {
+        // A 16:9 video on a landscape 4:3 tablet fills at 4/3.
+        val tablet = (16f / 9f) / (4f / 3f)
+        assertEquals(tablet, phoneZoom(1.30f, 1.24f, tablet, false))
+        assertEquals(tablet, phoneZoom(1.46f, 1.45f, tablet, true))
         assertEquals(1.4f, phoneZoom(1.34f, 1.3f, 1.4f, false))
         assertEquals(1.4f, phoneZoom(1.5f, 1.4f, 1.4f, false))
         assertEquals(1.54f, phoneZoom(1.54f, 1.4f, 1.4f, false))

@@ -36,8 +36,8 @@ the upstream source history.
 | Project | Used for | Source and license |
 | --- | --- | --- |
 | [mpv / libmpv](https://mpv.io/) | Desktop native video and audio playback | Bundled with desktop installers. See each build’s media notices and corresponding source links |
-| [MPVKit](https://github.com/mpvkit/MPVKit/tree/98c3453e252922e3136422da3fbb2e341ed9edc8) | iPhone/iPad native playback frameworks | Pinned LGPL package; `1.1.0-n9.0.2`, commit `98c3453e252922e3136422da3fbb2e341ed9edc8` |
-| [FFmpeg](https://github.com/FFmpeg/FFmpeg/tree/946fcce07b6dcd0331c8cc609192aeff5e1924f8) | Demuxing, decoding, and media processing | `n9.0.2`; the additional iOS codec build uses LGPLv3 with no GPL components enabled |
+| [MPVKit](https://github.com/mpvkit/MPVKit/tree/a92e5605ec66108cb9d11ec8e5d9165feba0b255) | iPhone/iPad native playback frameworks | Pinned LGPL package; `1.1.1`, commit `a92e5605ec66108cb9d11ec8e5d9165feba0b255` |
+| [FFmpeg](https://github.com/FFmpeg/FFmpeg/tree/74e4393595cf2b5857f0da925c4e0dd74ea306e5) | Demuxing, decoding, and media processing | `n9.1`; the additional iOS codec build uses LGPLv3 with no GPL components enabled |
 | [dav1d](https://code.videolan.org/videolan/dav1d) and MPVKit's native dependencies | AV1 decoding and the rendering/subtitle stack | Framework checksums and pinned build recipes are recorded under `licenses/apple`; Apple binary publication awaits complete source verification |
 | [AndroidX Media3 / ExoPlayer](https://github.com/androidx/media) | Android playback | Apache-2.0 |
 | [AVFoundation / AVKit](https://developer.apple.com/av-foundation/) | Apple compatibility streams and TV playback | Apple platform frameworks, not redistributed as Cinlum source |

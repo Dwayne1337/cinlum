@@ -1,6 +1,16 @@
 package com.cinlum.android
 
 import android.os.Bundle
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.activity.ComponentActivity
 import androidx.core.view.WindowCompat
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -37,6 +47,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import uniffi.cinlum_core.*
 
 class MainActivity : ComponentActivity() {
@@ -64,20 +75,27 @@ class MainActivity : ComponentActivity() {
                 }
             }
             val light = colors.background.luminance() > 0.5f
+            val detail = model.library != null && model.navigation.lastOrNull() is Page.Details
             SideEffect {
                 val bars = WindowCompat.getInsetsController(window, window.decorView)
-                bars.isAppearanceLightStatusBars = light
+                bars.isAppearanceLightStatusBars = light && !detail
                 bars.isAppearanceLightNavigationBars = light
                 window.isNavigationBarContrastEnforced = false
             }
             CinlumTheme(colors) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    Box(Modifier.safeDrawingPadding().imePadding(), contentAlignment = Alignment.Center) {
+                    val safe = WindowInsets.safeDrawing
+                    val insets = if (detail) safe.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom) else safe
+                    Box(Modifier.windowInsetsPadding(insets).imePadding(), contentAlignment = Alignment.Center) {
                         val state = model.library
                         when {
                             state != null -> key(state.profile.id) { Browse(model, state) }
                             model.error != null -> Failure(model.error!!) { model.reload() }
                             else -> CircularProgressIndicator()
+                        }
+                        if (detail) {
+                            Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().windowInsetsTopHeight(safe)
+                                .background(Color.Black.copy(alpha = 0.55f)))
                         }
                     }
                 }
@@ -88,7 +106,7 @@ class MainActivity : ComponentActivity() {
 
 enum class Tab(val title: String, val icon: ImageVector) {
     HOME("Home", Icons.Outlined.Home), LIBRARIES("Library", LibrariesIcon),
-    SEARCH("Search", Icons.Outlined.Search), MORE("More", Icons.Outlined.MoreVert), SETTINGS("Settings", Icons.Outlined.Settings)
+    WATCHLIST("Watchlist", WatchlistIcon), SEARCH("Search", Icons.Outlined.Search), SETTINGS("Settings", Icons.Outlined.Settings)
 }
 
 sealed class Page(val title: String) {
@@ -97,8 +115,15 @@ sealed class Page(val title: String) {
             false, null, null, null, folder != null || section.kind == LibraryKind.HOME_VIDEOS, folder?.id, 0, 60))
         var media by mutableStateOf(emptyList<MediaItem>())
         var more by mutableStateOf(true)
+        var nextOffset = 0
+        val loadedIds = mutableSetOf<Pair<String, String>>()
+        var totalCount by mutableStateOf<Int?>(null)
     }
-    class Details(val media: MediaItem, val explicit: Boolean = false) : Page(media.title)
+    class Details(val serverId: String, val itemId: String, val preview: MediaItem? = null,
+                  val explicit: Boolean = true, val seasonId: String? = null) : Page(preview?.title.orEmpty()) {
+        constructor(media: MediaItem, explicit: Boolean = false) :
+            this(media.serverId, media.id, media, explicit)
+    }
     class Play(val media: MediaItem, val version: String? = null, val download: DownloadItem? = null,
         val channel: LiveTvChannel? = null, val queue: List<MediaItem> = emptyList(),
         val room: WatchTogetherRoomState? = null) : Page(media.title) { var deadline = 0L }
@@ -106,12 +131,12 @@ sealed class Page(val title: String) {
     class CatalogItemPage(val seed: CatalogItem) : Page(seed.title)
     class Person(val person: PersonCredit, val server: String?) : Page(person.name)
     class Tools(val item: MediaItem) : Page(item.title)
-    data object Discover : Page("Discover")
+    data object Discover : Page("From your servers")
     data object Customize : Page("Customize Home")
     data object Music : Page("Now playing")
     data object Downloads : Page("Downloads")
     data object Live : Page("Live TV")
-    data object Explore : Page("Explore")
+    data object Explore : Page("Catalogs & requests")
     data object Party : Page("Watch Together")
     data object Services : Page("Services")
     data object Playlists : Page("Playlists")
@@ -120,6 +145,9 @@ sealed class Page(val title: String) {
     data object Profiles : Page("Profiles")
     data object Servers : Page("Servers")
 }
+
+// Scroll the last row clear of floating video without shortening the whole viewport.
+internal val LocalVideoInset = compositionLocalOf { 0.dp }
 
 @Composable
 private fun Browse(model: LibraryModel, state: LibraryState) {
@@ -141,9 +169,9 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
     }
     val open: (Page) -> Unit = { page ->
         if (!model.saving) {
-            val destination = if (page is Page.Details && !page.explicit &&
-                playSelectedVideo(page.media.mediaType, model.settings?.playOnVideoSelect == true)
-            ) Page.Play(page.media) else page
+            val destination = if (page is Page.Details && !page.explicit && page.preview != null &&
+                playSelectedVideo(page.preview.mediaType, model.settings?.playOnVideoSelect == true)
+            ) Page.Play(page.preview) else page
             if (destination is Page.Play) model.playbackStarted(destination.media)
             nav.add(destination)
         }
@@ -158,19 +186,18 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
     BackHandler(current != null || model.tab != Tab.HOME) {
         if (current != null) back() else select(Tab.HOME)
     }
-    if (current is Page.Play) {
-        if (current.media.mediaType == MediaType.TRACK) {
-            LaunchedEffect(current) {
-                model.music.start(current, state.profile.id)
-                pop()
-                if (nav.lastOrNull() != Page.Music) nav.add(Page.Music)
-            }
-        } else {
-            LaunchedEffect(current) { model.music.stop() }
-            key(current) { Playback(model, current.media, back) }
+    if (current is Page.Play && current.media.mediaType == MediaType.TRACK) {
+        LaunchedEffect(current) {
+            model.minimizedVideo = null
+            model.music.start(current, state.profile.id)
+            pop()
+            if (nav.lastOrNull() != Page.Music) nav.add(Page.Music)
         }
         return
     }
+    val video = current as? Page.Play ?: model.minimizedVideo
+    val mini = current !is Page.Play && video != null
+    val inPiP = rememberPictureInPictureMode()
     var actions by remember { mutableStateOf<MediaItem?>(null) }
     actions?.let { MediaActions(it, model, state, open) { actions = null } }
     val cardActions = remember(model) { CardActions(model) { if (!model.saving) actions = it } }
@@ -178,18 +205,58 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
         val wide = maxWidth >= 760.dp && maxHeight >= 600.dp
         val compact = maxHeight < 500.dp
         val inset = if (wide) 28.dp else 20.dp
-        Row {
-            if (wide) {
-                PermanentDrawerSheet(Modifier.width(214.dp), windowInsets = WindowInsets(0)) {
-                    Text("Cinlum", Modifier.padding(24.dp), style = MaterialTheme.typography.headlineMedium)
-                    Tab.entries.forEach { tab ->
-                        NavigationDrawerItem(shape = cardShape,
-                            label = { Text(tab.title) }, icon = { Icon(tab.icon, null) },
-                            selected = model.tab == tab, onClick = { select(tab) },
-                            modifier = Modifier.padding(horizontal = 10.dp)
-                        )
+        var collapsed by remember(model.tab, current, wide, compact) { mutableStateOf(false) }
+        val density = LocalDensity.current
+        val threshold = with(density) { 28.dp.toPx() }
+        val showTabs = !wide && current !is Page.Connect && current !is Page.Play && current != Page.Music
+        val accessibility = LocalContext.current.getSystemService(android.view.accessibility.AccessibilityManager::class.java)
+        val thumbnailWidth = minOf(if (compact) 176.dp else 224.dp, (maxWidth - 92.dp).coerceAtLeast(0.dp))
+        val thumbnailHeight = thumbnailWidth * (9f / 16f)
+        val tabHeight = if (!showTabs) 0.dp else if (compact) 64.dp else 68.dp
+        val expansion by animateFloatAsState(if (collapsed) 0f else 1f, tween(240), label = "Navigation")
+        // Lift the video before extending the bar into its space. Reversing the
+        // animation retracts the bar before lowering the same player beside it.
+        val shareRow = mini && showTabs
+        val barFraction = if (shareRow) (2 * expansion - 1).coerceAtLeast(0f) else expansion
+        val fullWidth = minOf((maxWidth - 24.dp).coerceAtLeast(0.dp), if (compact) 480.dp else 400.dp)
+        val tabStart = lerp(12.dp, (maxWidth - fullWidth) / 2, barFraction)
+        val tabWidth = lerp(56.dp, fullWidth, barFraction)
+        val miniBottom = 8.dp + tabHeight * (2 * expansion).coerceAtMost(1f)
+        // Keep the last row clear when the tabs reopen at the end of a list.
+        // The column already reserves the tab height, even while collapsed.
+        val videoInset = if (mini && !inPiP) thumbnailHeight + 16.dp else 0.dp
+        val scrollUnderVideo = current == null || current is Page.Library || current is Page.Details ||
+            current is Page.CatalogItemPage || current is Page.Person || current == Page.Explore
+        val scroll = remember(model.tab, current, wide, compact, threshold, accessibility) {
+            object : NestedScrollConnection {
+                private var travel = 0f
+                override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                    if (showTabs && source == NestedScrollSource.UserInput && consumed.y != 0f &&
+                        accessibility?.isTouchExplorationEnabled != true) {
+                        if (travel * consumed.y < 0f) travel = 0f
+                        travel += consumed.y
+                        if (kotlin.math.abs(travel) >= threshold) {
+                            collapsed = travel < 0f
+                            travel = 0f
+                        }
                     }
-                    Spacer(Modifier.weight(1f))
+                    return Offset.Zero
+                }
+            }
+        }
+        if (current !is Page.Play) Row {
+            if (wide) {
+                PermanentDrawerSheet(Modifier.width(214.dp), windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top)) {
+                    Text("Cinlum", Modifier.padding(24.dp), style = MaterialTheme.typography.headlineMedium)
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                        Tab.entries.forEach { tab ->
+                            NavigationDrawerItem(shape = cardShape,
+                                label = { Text(tab.title) }, icon = { Icon(tab.icon, null) },
+                                selected = model.tab == tab, onClick = { select(tab) },
+                                modifier = Modifier.padding(horizontal = 10.dp)
+                            )
+                        }
+                    }
                     TextButton(onClick = { open(Page.Profiles) }, modifier = Modifier.padding(12.dp)) {
                         Icon(Icons.Default.Person, null)
                         Spacer(Modifier.width(8.dp))
@@ -198,7 +265,7 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                 }
             }
             Column(Modifier.weight(1f).fillMaxHeight()) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = inset, vertical = 6.dp)
+                if (current !is Page.Details) Row(Modifier.fillMaxWidth().padding(horizontal = inset, vertical = 6.dp)
                     .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (current is Page.Connect && current.account == null) {
                         TextButton(onClick = back) { Text("Close") }
@@ -206,10 +273,8 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                         if (current != null) {
                             IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                         }
-                        val title = if (current is Page.Details) current.media.serverName else current?.title ?: model.tab.title
-                        Text(title, Modifier.weight(1f),
-                            style = if (current is Page.Details) MaterialTheme.typography.titleMedium
-                                else MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(current?.title ?: model.tab.title, Modifier.weight(1f),
+                            style = MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (current == null && model.tab in listOf(Tab.HOME, Tab.LIBRARIES)) {
                         if (state.servers.isNotEmpty()) {
@@ -225,14 +290,17 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                 model.saveError?.let { Text(it, Modifier.padding(horizontal = inset), color = MaterialTheme.colorScheme.error) }
                 if (model.refreshing || model.saving) LinearProgressIndicator(Modifier.fillMaxWidth())
                 model.error?.let { Failure(it) { model.reload() } }
-                Box(Modifier.weight(1f).padding(horizontal = inset).fillMaxWidth()) {
+                Box(Modifier.weight(1f).padding(horizontal = if (current is Page.Details) 0.dp else inset)
+                    .fillMaxWidth().nestedScroll(scroll)) {
                     saved.SaveableStateProvider(if (current == null) model.tab.name else nav.size) {
-                        CompositionLocalProvider(LocalMediaActions provides cardActions) {
+                        CompositionLocalProvider(LocalMediaActions provides cardActions,
+                            LocalVideoInset provides if (scrollUnderVideo) videoInset else 0.dp) {
                             when (current) {
                                 Page.Discover -> {
                                     val rows = state.hubs.filterNot { it.homeShelf }
                                     LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                                         if (rows.isEmpty()) item { Caption("No recommendations available.") }
+                                        if (rows.isNotEmpty()) item { DiscoverySpotlight(rows, open) }
                                         items(rows) { Shelf(it.title, it.items, open) }
                                     }
                                 }
@@ -256,44 +324,91 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                                     model.engine.getCollections(current.section.serverId, current.section.id)
                                 }) { MediaList(it, open) }
                                 is Page.Library -> Library(model.engine, current, open)
-                                is Page.Details -> Details(model.engine, current.media, open)
+                                is Page.Details -> key(current.serverId, current.itemId) {
+                                    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Details(model.engine, current, inset, maxHeight,
+                                            maxWidth < 600.dp && maxHeight > maxWidth, open)
+                                    }
+                                }
                                 is Page.Connect -> Connect(model, current)
                                 is Page.Controls -> Controls(model.engine, current.server)
                                 Page.Profiles -> Profiles(model, state)
                                 Page.Servers -> Servers(model, state, open)
                                 null -> when (model.tab) {
                                     Tab.HOME, Tab.LIBRARIES -> Catalog(
-                                        state.visibleCatalog(model.settings), model.tab, model.refreshing, compact, open)
-                                    Tab.MORE -> More(model.settings, open)
-                                    Tab.SEARCH -> Search(model.engine, open)
+                                        state.visibleCatalog(model.settings), model.settings, model.tab, model.refreshing, compact, open)
+                                    Tab.WATCHLIST -> Watchlist(model, open)
+                                    Tab.SEARCH -> Search(model, state, open)
                                     Tab.SETTINGS -> Settings(model, state, open)
                                 }
                                 is Page.Play -> Unit
                             }
                         }
                     }
+                    if (current is Page.Details) {
+                        FilledIconButton(onClick = back, modifier = Modifier.statusBarsPadding().padding(12.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = Color.Black.copy(alpha = 0.6f), contentColor = Color.White
+                            )) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                    }
                 }
+                if (!scrollUnderVideo) Spacer(Modifier.height(videoInset))
                 MiniPlayer(model.music) { if (current != Page.Music) open(Page.Music) }
-                if (!wide && current == null) {
-                    PhoneTabs(model.tab, compact, select, Modifier.align(Alignment.CenterHorizontally))
+                if (showTabs) {
+                    PhoneTabs(model.tab, compact, barFraction < 1f, { collapsed = false }, select,
+                        Modifier.padding(start = tabStart).width(tabWidth).height(tabHeight))
                 }
+            }
+        }
+        // Keep a single player composition while changing its bounds. Moving it
+        // between two navigation destinations would release ExoPlayer.
+        if (video != null) key(video) {
+            LaunchedEffect(video) {
+                if (!mini) model.minimizedVideo = null
+                model.music.stop()
+            }
+            // The system PiP window already provides the thumbnail bounds.
+            val bounds = if (mini && !inPiP) Modifier.align(Alignment.BottomEnd)
+                .padding(end = 12.dp, bottom = miniBottom)
+                .width(thumbnailWidth).height(thumbnailHeight).clip(cardShape) else Modifier.fillMaxSize()
+            Box(bounds.background(Color.Black)) {
+                Playback(model, video, mini, inPiP, back = {
+                    if (mini) {
+                        model.minimizedVideo = null
+                        model.reload()
+                    } else back()
+                }, resize = {
+                    if (mini) {
+                        nav.add(video)
+                        model.minimizedVideo = null
+                    } else if (nav.lastOrNull() === video) {
+                        model.minimizedVideo = video
+                        pop()
+                    }
+                })
             }
         }
     }
 }
 
 @Composable
-private fun PhoneTabs(selected: Tab, compact: Boolean, select: (Tab) -> Unit, modifier: Modifier) {
+private fun PhoneTabs(selected: Tab, compact: Boolean, collapsed: Boolean, expand: () -> Unit,
+                      select: (Tab) -> Unit, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
     val glass = Brush.verticalGradient(listOf(
         colors.surfaceContainerHigh.copy(alpha = 0.96f),
         colors.surface.copy(alpha = 0.86f)
     ))
-    Row(modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-        .widthIn(max = if (compact) 480.dp else 400.dp).fillMaxWidth()
+    Row(modifier.padding(vertical = 4.dp)
         .shadow(8.dp, CircleShape).background(glass, CircleShape)
         .border(1.dp, colors.onSurface.copy(alpha = 0.11f), CircleShape)
-        .padding(4.dp).selectableGroup()) {
+        .padding(4.dp).selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
+        if (collapsed) {
+            IconButton(expand, Modifier.fillMaxSize()) {
+                Icon(selected.icon, "Expand tabs, ${selected.title} selected", tint = colors.primary)
+            }
+            return@Row
+        }
         Tab.entries.forEach { tab ->
             val active = selected == tab
             val tint = if (active) colors.primary else colors.onSurfaceVariant
@@ -317,18 +432,11 @@ private fun PhoneTabs(selected: Tab, compact: Boolean, select: (Tab) -> Unit, mo
 }
 
 @Composable
-private fun Catalog(state: LibraryState, tab: Tab, refreshing: Boolean, compact: Boolean, open: (Page) -> Unit) {
-    if (state.servers.isEmpty()) {
-        if (tab == Tab.LIBRARIES) {
-            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(ServersIcon, null, Modifier.size(44.dp))
-                Section("No Libraries")
-                Caption("Connect a Plex, Jellyfin, or Emby server to browse your libraries.")
-            }
-            return
-        }
+private fun Catalog(state: LibraryState, settings: AppSettings?, tab: Tab, refreshing: Boolean,
+                    compact: Boolean, open: (Page) -> Unit) {
+    if (tab == Tab.HOME && state.servers.isEmpty()) {
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center,
+            contentPadding = PaddingValues(bottom = LocalVideoInset.current),
             horizontalAlignment = Alignment.CenterHorizontally) {
             item {
                 Image(painterResource(R.drawable.cinlum_mark), null, Modifier.size(if (compact) 56.dp else 120.dp))
@@ -342,7 +450,8 @@ private fun Catalog(state: LibraryState, tab: Tab, refreshing: Boolean, compact:
         }
         return
     }
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(18.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(18.dp),
+        contentPadding = PaddingValues(bottom = 20.dp + LocalVideoInset.current)) {
         if (state.unavailable.isNotEmpty()) item {
             Caption("Couldn't refresh " + state.unavailable.joinToString())
         }
@@ -351,7 +460,12 @@ private fun Catalog(state: LibraryState, tab: Tab, refreshing: Boolean, compact:
                 Entry(lib.title, listOfNotNull(lib.serverName, lib.itemCount?.let { "$it items" }).joinToString(" · "),
                     libraryIcon(lib.kind)) { open(Page.Library(lib)) }
             }
-            if (!refreshing && state.libraries.isEmpty()) item { Caption("No libraries available.") }
+            if (state.servers.isEmpty()) item {
+                Entry("Add server", "Connect Plex, Jellyfin, or Emby to browse your libraries.", ServersIcon) {
+                    open(Page.Connect())
+                }
+            } else if (!refreshing && state.libraries.isEmpty()) item { Caption("No libraries available.") }
+            if (tab == Tab.LIBRARIES) libraryShortcuts(settings, open)
         } else {
             items(state.hubs, key = { it.id }) { hub ->
                 val library = state.libraries.find { "recent_library:" + it.serverId + ":" + it.id == hub.hubKey }

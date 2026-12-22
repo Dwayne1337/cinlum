@@ -21,6 +21,7 @@ struct LibraryLabel: View {
     let library: LibrarySection
     var recent = false
     var customization = false
+    var selected = false
 
     private var caption: String {
         let source = appState.librarySource(library)
@@ -35,7 +36,9 @@ struct LibraryLabel: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: library.kind.libraryIcon)
-                .font(.headline).frame(width: 24).foregroundStyle(.tint)
+                .font(.headline).frame(width: 24)
+                // The selected sidebar row already uses the accent as its background.
+                .foregroundStyle(selected ? AnyShapeStyle(.primary) : AnyShapeStyle(.tint))
             VStack(alignment: .leading, spacing: 2) {
                 Group {
                     if recent && !customization {
@@ -45,7 +48,7 @@ struct LibraryLabel: View {
                     }
                 }
                     .lineLimit(customization ? nil : 2).truncationMode(.middle)
-                Text(caption).font(.caption).foregroundStyle(.primary.opacity(0.7))
+                Text(caption).font(.caption).foregroundStyle(.primary.opacity(selected ? 1 : 0.7))
                     .lineLimit(customization ? nil : 1).truncationMode(.middle)
             }
         }

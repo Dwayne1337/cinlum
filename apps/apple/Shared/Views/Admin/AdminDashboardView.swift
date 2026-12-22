@@ -48,6 +48,17 @@ struct AdminDashboardView: View {
     @EnvironmentObject private var appState: AppState
     let selectedServerId: String
     @State private var selectedTab: AdminTab = .nowPlaying
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var contentWidth: CGFloat = 0
+
+    // A regular-width iPad window may only have a phone-sized detail column.
+    private var narrow: Bool { contentWidth < 760 || typeSize.isAccessibilitySize }
+
+    private func row<Content: View>(_ spacing: CGFloat = 12, @ViewBuilder content: () -> Content) -> some View {
+        let layout = narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: spacing))
+                            : AnyLayout(HStackLayout(spacing: spacing))
+        return layout { content() }
+    }
     @State private var snapshot: AdminDashboardSnapshot?
     @State private var refreshID = UUID()
     @State private var isLoading = false
@@ -149,7 +160,7 @@ struct AdminDashboardView: View {
                         .disabled(actionInProgress || !dashboardAvailable)
                     }
                     .frame(maxWidth: CinlumLayout.tv(1060, 1640), alignment: .leading)
-                    .padding(28)
+                    .padding(narrow ? 16 : 28)
                     .frame(maxWidth: .infinity, alignment: .center)
                 }
             } else {
@@ -167,6 +178,7 @@ struct AdminDashboardView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(CinlumTheme.background(for: appState.settings.themeMode))
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { contentWidth = $0 }
         .task(id: selectedServerId) {
             guard appState.canManageServer(selectedServerId) else { return }
             snapshot = nil
@@ -273,57 +285,74 @@ struct AdminDashboardView: View {
     // MARK: - Header
 
     private var headerBar: some View {
-        VStack(alignment: .leading, spacing: 16) {
-          HStack(spacing: 14) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Server Controls")
-                    .cinlumText(.page)
-                if let snap = snapshot {
-                    Text("\(snap.serverName) • \(snap.activeSessions.count) active stream\(snap.activeSessions.count == 1 ? "" : "s") • \(snap.users.count) profiles")
-                        .font(.system(size: CinlumLayout.tv(11.5, 24)))
-                        .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Server Controls").cinlumText(.page)
+                    if let snap = snapshot {
+                        Text("\(snap.serverName) • \(snap.activeSessions.count) active stream\(snap.activeSessions.count == 1 ? "" : "s") • \(snap.users.count) profile\(snap.users.count == 1 ? "" : "s")")
+                            .font(.system(size: CinlumLayout.tv(11.5, 24)))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
                 }
+                Spacer(minLength: 0)
+                Button {
+                    Task { await refresh() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(width: 44, height: 44)
+                        .background(surfaceColor, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Refresh Dashboard")
+                .help("Refresh Dashboard")
+                .disabled(isLoading || actionInProgress)
             }
 
-            Spacer()
-
-            Button {
-                Task { await refresh() }
-            } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 12, weight: .semibold))
-                    .frame(width: 28, height: 28)
-                    .background(surfaceColor, in: Circle())
-            }
-            .buttonStyle(.plain)
-            .help("Refresh Dashboard")
-            .disabled(isLoading || actionInProgress)
-        }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(AdminTab.allCases) { tab in
-                        let isSelected = selectedTab == tab
-                        Button {
-                            selectedTab = tab
-                        } label: {
-                            Text(tabLabel(tab))
-                                .font(.system(size: CinlumLayout.tv(12.5, 26), weight: isSelected ? .semibold : .medium))
-                                .foregroundStyle(Color.primary)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(surfaceColor, in: Capsule())
-                                .overlay(Capsule().strokeBorder(isSelected ? accentColor : .white.opacity(0.08), lineWidth: isSelected ? 3 : 1))
-                        }
-                        .buttonStyle(.plain)
+            #if os(iOS)
+            if typeSize.isAccessibilitySize {
+                Picker("Server section", selection: $selectedTab) {
+                    ForEach(AdminTab.allCases) { tab in Text(tabLabel(tab)).tag(tab) }
+                }
+                .pickerStyle(.menu)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) { sectionButtons }.fixedSize(horizontal: true, vertical: false)
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 2), spacing: 4) {
+                        sectionButtons
                     }
                 }
             }
-
-
+            #else
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) { sectionButtons }
+            }
+            #endif
         }
         .padding(.horizontal, CinlumLayout.inset)
-        .padding(.vertical, 14)
+        .padding(.vertical, 10)
+    }
+
+    private var sectionButtons: some View {
+        ForEach(AdminTab.allCases) { tab in
+            let isSelected = selectedTab == tab
+            Button { selectedTab = tab } label: {
+                Text(tabLabel(tab))
+                    .font(.system(size: CinlumLayout.tv(12.5, 26), weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(Color.primary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    #if os(iOS)
+                    .frame(maxWidth: .infinity, minHeight: 40)
+                    #endif
+                    .background(surfaceColor, in: Capsule())
+                    .overlay(Capsule().strokeBorder(isSelected ? accentColor : .secondary.opacity(0.18), lineWidth: isSelected ? 2 : 1))
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+        }
     }
 
     private func tabLabel(_ tab: AdminTab) -> String {
@@ -344,8 +373,7 @@ struct AdminDashboardView: View {
         let directCount = snap.activeSessions.count - transcodeCount
 
         return VStack(alignment: .leading, spacing: 20) {
-            // Summary metrics
-            HStack(spacing: 14) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 290 : 206), spacing: 12)], spacing: 12) {
                 statTile(title: "Active Streams", value: "\(snap.activeSessions.count)", icon: "play.tv.fill", color: accentColor)
                 statTile(title: "Direct Play", value: "\(directCount)", icon: "bolt.fill", color: .green)
                 statTile(title: "Transcoding", value: "\(transcodeCount)", icon: "cpu.fill", color: transcodeCount > 0 ? .orange : .secondary)
@@ -423,7 +451,7 @@ struct AdminDashboardView: View {
 
     private func activeSessionCard(_ s: AdminActiveSession) -> some View {
         let progress = s.durationMs > 0 ? min(1.0, max(0.0, Double(s.viewOffsetMs) / Double(s.durationMs))) : 0.0
-        return HStack(spacing: 16) {
+        return HStack(alignment: .top, spacing: 12) {
             Group {
                 if let thumb = s.thumbUrl, let url = URL(string: thumb) {
                     AsyncImage(url: url) { img in
@@ -436,11 +464,11 @@ struct AdminDashboardView: View {
                         .overlay(Image(systemName: "film").foregroundStyle(.secondary))
                 }
             }
-            .frame(width: 68, height: 102)
+            .frame(width: narrow ? 48 : 68, height: narrow ? 72 : 102)
             .clipShape(RoundedRectangle(cornerRadius: 8))
 
             VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
+                row(8) {
                     Text(s.userName)
                         .font(.system(size: 13.5, weight: .bold))
                         .foregroundStyle(accentColor)
@@ -458,7 +486,7 @@ struct AdminDashboardView: View {
                             tint: .white.opacity(0.14)
                         )
                     }
-                    Spacer()
+                    if !narrow { Spacer() }
                     if !s.sessionId.isEmpty {
                         Button(role: .destructive) {
                             terminateTarget = s
@@ -483,14 +511,14 @@ struct AdminDashboardView: View {
                     Text(sub).font(.subheadline).foregroundStyle(.secondary)
                 }
 
-                HStack(spacing: 12) {
+                row(6) {
                     Label("\(s.playerName) \(s.playerPlatform.isEmpty ? "" : "(\(s.playerPlatform))")", systemImage: "display")
                     Text("• Video: \(s.videoDecision) • Audio: \(s.audioDecision)")
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
-                HStack(spacing: 10) {
+                row(6) {
                     ProgressView(value: progress).tint(accentColor)
                     Text("\(formatDurationMs(s.viewOffsetMs)) / \(formatDurationMs(s.durationMs))")
                         .font(.caption2.monospacedDigit())
@@ -498,6 +526,7 @@ struct AdminDashboardView: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
         .background(surfaceColor, in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.08)))
@@ -507,7 +536,7 @@ struct AdminDashboardView: View {
 
     private func usersTab(_ snap: AdminDashboardSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack {
+            row() {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Managed Profiles & Shared Users")
                         .font(.headline)
@@ -515,7 +544,7 @@ struct AdminDashboardView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                Spacer()
+                if !narrow { Spacer() }
                 Button {
                     showCreateUserSheet = true
                 } label: {
@@ -534,39 +563,41 @@ struct AdminDashboardView: View {
                 ForEach(snap.users, id: \.userId) { user in
                     let sharedCount = user.sections.filter(\.isShared).count
                     let totalCount = snap.shareableSections.isEmpty ? user.sections.count : snap.shareableSections.count
-                    HStack(spacing: 14) {
-                        ProfileAvatar(identity: user.uuid.isEmpty ? user.userId : user.uuid, url: user.thumbUrl)
+                    row() {
+                        HStack(alignment: .top, spacing: 10) {
+                            ProfileAvatar(identity: user.uuid.isEmpty ? user.userId : user.uuid, url: user.thumbUrl)
 
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 6) {
+                            VStack(alignment: .leading, spacing: 4) {
                                 Text(user.name).font(.system(size: 15, weight: .bold))
-                                if user.isAdmin { BadgePill(text: "ADMIN", tint: .orange) }
-                                else if user.isManaged { BadgePill(text: "MANAGED", tint: .indigo) }
-                                else { BadgePill(text: "FRIEND", tint: .teal) }
-                                if user.isPinProtected {
-                                    Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.secondary)
+                                HStack(spacing: 6) {
+                                    if user.isAdmin { BadgePill(text: "ADMIN", tint: .orange) }
+                                    else if user.isManaged { BadgePill(text: "MANAGED", tint: .indigo) }
+                                    else { BadgePill(text: "FRIEND", tint: .teal) }
+                                    if user.isPinProtected {
+                                        Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.secondary)
+                                    }
                                 }
-                            }
 
-                            HStack(spacing: 8) {
-                                if user.isAdmin {
-                                    Text("Full Owner Access • All Libraries")
-                                } else if !snap.canEditLibraryAccess {
-                                    Text("Library access unavailable")
-                                } else if totalCount > 0 {
-                                    Text("\(sharedCount) / \(totalCount) Libraries Shared")
-                                    if user.allowSync { Text("• Downloads") }
-                                    if user.allowTuners { Text("• Live TV") }
-                                    if !user.filterMovies.isEmpty { Text("• Restricted") }
-                                } else {
-                                    Text("No library share configured")
+                                row(4) {
+                                    if user.isAdmin {
+                                        Text("Full Owner Access • All Libraries")
+                                    } else if !snap.canEditLibraryAccess {
+                                        Text("Library access unavailable")
+                                    } else if totalCount > 0 {
+                                        Text("\(sharedCount) / \(totalCount) Libraries Shared")
+                                        if user.allowSync { Text("• Downloads") }
+                                        if user.allowTuners { Text("• Live TV") }
+                                        if !user.filterMovies.isEmpty { Text("• Restricted") }
+                                    } else {
+                                        Text("No library share configured")
+                                    }
                                 }
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                             }
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
                         }
 
-                        Spacer()
+                        if !narrow { Spacer() }
 
                         if user.isManaged || user.isAdmin {
                             Button { pinUser = user } label: {
@@ -602,6 +633,7 @@ struct AdminDashboardView: View {
                             }
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(14)
                     .background(surfaceColor, in: RoundedRectangle(cornerRadius: 14))
                     .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.07)))
@@ -614,9 +646,9 @@ struct AdminDashboardView: View {
 
     private func librariesTab(_ snap: AdminDashboardSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 20) {
-            HStack(spacing: 12) {
+            row() {
                 Text("Server Maintenance").font(.headline)
-                Spacer()
+                if !narrow { Spacer() }
                 Button("Optimize Database", systemImage: "cylinder.split.1x2") {
                     Task { await runAction(success: "Database optimization started.") {
                                 try await appState.engine.adminRunMaintenance(serverId: snap.serverId, action: "optimize")
@@ -634,13 +666,14 @@ struct AdminDashboardView: View {
                 .buttonStyle(.bordered)
                 .disabled(maintenanceRunning("clean_bundles", in: snap))
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
             .background(surfaceColor, in: RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.07)))
 
             VStack(spacing: 10) {
                 ForEach(snap.libraries) { lib in
-                    HStack(spacing: 14) {
+                    row() {
                         Image(systemName: lib.kind == .shows ? "tv" : (lib.kind == .music ? "music.note" : "film"))
                             .font(.title3)
                             .foregroundStyle(accentColor)
@@ -652,7 +685,7 @@ struct AdminDashboardView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
-                        Spacer()
+                        if !narrow { Spacer() }
                         Button("Scan Files") {
                             Task { await runAction(success: "Scanning \(lib.title)...") {
                                 try await appState.engine.adminScanLibrary(serverId: snap.serverId, libraryId: lib.id, forceMetadata: false)
@@ -670,6 +703,7 @@ struct AdminDashboardView: View {
                         Button("Empty Trash") { emptyTrashTarget = lib }
                         .buttonStyle(.bordered)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(14)
                     .background(surfaceColor, in: RoundedRectangle(cornerRadius: 14))
                     .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.07)))
@@ -707,26 +741,20 @@ struct AdminDashboardView: View {
                         .frame(width: 40, height: 60)
                         .clipShape(RoundedRectangle(cornerRadius: 6))
 
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(entry.title).fontWeight(.semibold)
-                            HStack(spacing: 6) {
-                                Text(entry.userName).foregroundStyle(accentColor).fontWeight(.medium)
-                                if let sub = entry.subtitle {
-                                    Text("• \(sub)")
-                                }
-                                Text("• \(entry.mediaType.capitalized)")
+                        row(8) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(entry.title).fontWeight(.semibold)
+                                Text(entry.userName).font(.subheadline.weight(.medium))
+                                Text([entry.subtitle, entry.mediaType.capitalized].compactMap { $0 }.joined(separator: " • "))
+                                    .font(.caption).foregroundStyle(.secondary)
                             }
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            if !narrow { Spacer() }
+                            if entry.viewedAtEpoch > 0 {
+                                Text(Date(timeIntervalSince1970: TimeInterval(entry.viewedAtEpoch)), style: .relative)
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                         }
-
-                        Spacer()
-
-                        if entry.viewedAtEpoch > 0 {
-                            Text(Date(timeIntervalSince1970: TimeInterval(entry.viewedAtEpoch)), style: .relative)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .padding(12)
                     .background(surfaceColor, in: RoundedRectangle(cornerRadius: 12))

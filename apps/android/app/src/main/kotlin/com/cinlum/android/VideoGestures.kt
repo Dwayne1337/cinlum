@@ -70,7 +70,7 @@ class VideoGestures(context: Context) : FrameLayout(context) {
     private var finished = false
 
     private fun fillScale(): Float? {
-        if (mode == VideoFit.STRETCH || resources.configuration.smallestScreenWidthDp >= 600) return null
+        if (mode == VideoFit.STRETCH) return null
         val size = video.player?.videoSize ?: return null
         if (size.width <= 0 || size.height <= 0 || width <= 0 || height <= 0) return null
         val aspect = size.width * size.pixelWidthHeightRatio / size.height
@@ -132,6 +132,9 @@ class VideoGestures(context: Context) : FrameLayout(context) {
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        // The thumbnail and system PiP have their own controls. Gestures here
+        // must never change the full player's remembered framing.
+        if (!video.useController) return false
         if (event.actionMasked == MotionEvent.ACTION_DOWN) pinching = false
         if (!pinching && event.pointerCount > 1) {
             pinching = true

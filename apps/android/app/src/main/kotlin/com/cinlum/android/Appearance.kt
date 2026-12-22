@@ -26,7 +26,7 @@ import uniffi.cinlum_core.ThemeMode
 @Composable
 fun Settings(model: LibraryModel, state: LibraryState, open: (Page) -> Unit) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp),
-        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)) {
+        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp + LocalVideoInset.current)) {
         item { Section("Account") }
         item { Entry("Profiles", state.profile.name, Icons.Outlined.AccountCircle) { open(Page.Profiles) } }
         item {

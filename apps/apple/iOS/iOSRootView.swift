@@ -13,21 +13,46 @@ private final class PlaybackWindow: ObservableObject {
 }
 
 struct iOSRootView: View {
+    @State private var minimized = false
+    @State private var musicBarHeight: CGFloat = 0
+    @State private var tabViewBottom: CGFloat = 0
+    @State private var tabAccessoryFrame: CGRect?
+    @State private var spaceBesideTab: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.verticalSizeClass) private var heightClass
+    private var split: Bool { UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular }
+
+    private var miniPlayer: MiniPlayerLayout {
+        let compact = heightClass == .compact
+        if split { return MiniPlayerLayout(compactHeight: compact, barHeight: musicBarHeight) }
+        let barHeight = tabViewBottom - (tabAccessoryFrame?.minY ?? tabViewBottom)
+        let canShare = minimized && !voiceOver && !reduceMotion && tabAccessoryFrame?.height == 0
+        return MiniPlayerLayout(compactHeight: compact, barHeight: barHeight,
+                                spaceBesideTab: canShare ? spaceBesideTab : 0)
+    }
+
+    private var videoClearance: CGFloat? {
+        guard minimized, appState.activeVideoSession != nil,
+              appState.playbackScenes.owns(window.id) else { return nil }
+        return miniPlayer.scrollMargin
+    }
+
     @StateObject private var window = PlaybackWindow()
     @EnvironmentObject private var appState: AppState
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     private var libraryPath: Binding<[SidebarDestination]> {
         Binding(get: { appState.selection?.libraryPath ?? [] }, set: { path in
-            guard selectedTab.wrappedValue == .playlists else { return }
-            appState.selection = path.last ?? .playlists
+            guard selectedTab.wrappedValue == .libraries else { return }
+            appState.selection = path.last ?? .libraries
         })
     }
 
     private var selectedTab: Binding<SidebarDestination> {
         Binding(get: {
             switch appState.selection ?? .home {
-            case .home, .search, .settings: return appState.selection ?? .home
-            default: return .playlists
+            case .home, .watchlist, .search, .settings: return appState.selection ?? .home
+            default: return .libraries
             }
         }, set: { appState.selection = $0 })
     }
@@ -36,7 +61,7 @@ struct iOSRootView: View {
         Group {
             // Landscape phones can report regular width. Keep the same navigation
             // hierarchy and selection through rotation.
-            if UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular {
+            if split {
                 iPadSplitView
             } else {
                 iPhoneTabView
@@ -44,16 +69,20 @@ struct iOSRootView: View {
             }
         }
         .id(appState.homeRevision)
-        .fullScreenCover(isPresented: Binding(
-            get: { appState.playbackScenes.owns(window.id) && appState.activeVideoSession != nil },
-            set: { if !$0 && appState.playbackScenes.owns(window.id) { appState.closeVideoPlayer() } }
-        )) {
+        .accessibilityHidden(appState.playbackScenes.owns(window.id) && appState.activeVideoSession != nil && !minimized)
+        // Resizing one player keeps the decoder and progress reporter alive
+        // while the viewer browses other tabs or rotates the device.
+        .overlay(alignment: .bottomTrailing) {
             if appState.playbackScenes.owns(window.id), let item = appState.activeVideoItem, let session = appState.activeVideoSession, let reporter = appState.videoReporter {
-                VideoPlayerOverlayView(item: item, session: session, detail: appState.activeVideoDetail, reporter: reporter, videoID: appState.videoID)
+                VideoPlayerOverlayView(item: item, session: session, detail: appState.activeVideoDetail, reporter: reporter, videoID: appState.videoID, minimized: $minimized,
+                                       thumbnail: miniPlayer)
                     .id(appState.videoID)
-                    .preferredColorScheme(.dark)
+                    .animation(minimized && !reduceMotion ? .smooth(duration: miniPlayer.besideTab ? 0.24 : 0.15) : nil,
+                               value: miniPlayer.besideTab)
+                    .environment(\.colorScheme, .dark)
             }
         }
+        .onChange(of: appState.videoID) { _, _ in minimized = false }
         .preferredColorScheme(CinlumTheme.colorScheme(for: appState.settings.themeMode))
         .modifier(ServerSetupPresentation(isPresented: $appState.showAddServerSheet))
         .sheet(item: Binding(
@@ -87,89 +116,97 @@ struct iOSRootView: View {
         appState.connectScene(window.id)
     }
 
-    private var iPhoneTabView: some View {
-        TabView(selection: selectedTab) {
-            NavigationStack {
-                HomeView().browseHeader("Home") {}
-            }
-            .toolbar(.hidden, for: .tabBar)
-            .tag(SidebarDestination.home)
-
-            NavigationStack(path: libraryPath) {
-                iOSLibrariesIndexView()
-                    .navigationDestination(for: SidebarDestination.self) { destination in
-                        switch destination {
-                        case .discover: DiscoverView()
-                        case .liveTV: LiveTVView()
-                        case .downloads: DownloadsView()
-                        case .watchTogether: WatchTogetherView()
-                        case .explore: ExploreView()
-                        case .library(let key):
-                            if let library = appState.libraries.first(where: { $0.scopedID == key }) {
-                                LibraryView(section: library)
-                            }
-                        default: EmptyView()
-                        }
+    private var libraryIndex: some View {
+        iOSLibrariesIndexView()
+            .navigationDestination(for: SidebarDestination.self) { destination in
+                switch destination {
+                case .discover: DiscoverView()
+                case .playlists: PlaylistsView()
+                case .liveTV: LiveTVView()
+                case .downloads: DownloadsView()
+                case .watchTogether: WatchTogetherView()
+                case .explore: ExploreView()
+                case .library(let key):
+                    if let library = appState.libraries.first(where: { $0.scopedID == key }) {
+                        LibraryView(section: library)
                     }
-            }
-            .toolbar(.hidden, for: .tabBar)
-            .tag(SidebarDestination.playlists)
-
-            NavigationStack {
-                SearchView()
-                    .browseHeader("Search") {}
-            }
-            .toolbar(.hidden, for: .tabBar)
-            .tag(SidebarDestination.search)
-
-            NavigationStack {
-                SettingsView().browseHeader("Settings") {}
-            }
-            .toolbar(.hidden, for: .tabBar)
-            .tag(SidebarDestination.settings)
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 6) {
-                MusicMiniPlayerView(music: appState.musicPlayer)
-                HStack(spacing: 0) {
-                    tab(.home, "Home", "house")
-                    tab(.playlists, "Library", "rectangle.stack")
-                    tab(.search, "Search", "magnifyingglass")
-                    tab(.settings, "Settings", "gearshape")
+                default: EmptyView()
                 }
-                .padding(4)
-                .frame(maxWidth: heightClass == .compact ? 480 : 400)
-                .modifier(PhoneTabGlass())
-                .padding(.horizontal, 12)
-                .padding(.bottom, 6)
             }
-            .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder private var iPhoneTabView: some View {
+        if #available(iOS 26, *) {
+            phonePages
+                .tabBarMinimizeBehavior(voiceOver || reduceMotion ? .never : .onScrollDown)
+        } else {
+            phonePages
         }
     }
 
-    @Environment(\.verticalSizeClass) private var heightClass
-
-    private func tab(_ destination: SidebarDestination, _ name: String, _ symbol: String) -> some View {
-        let active = selectedTab.wrappedValue == destination
-        let landscape = heightClass == .compact
-        let accent = CinlumTheme.accent(from: appState.settings.accentHex)
-        return Button {
-            selectedTab.wrappedValue = destination
-        } label: {
-            let layout = landscape ? AnyLayout(HStackLayout(spacing: 7)) : AnyLayout(VStackLayout(spacing: 3))
-            layout {
-                Image(systemName: symbol).font(.system(size: 18, weight: .medium)).accessibilityHidden(true)
-                Text(name).cinlumText(.metadata).lineLimit(1).minimumScaleFactor(0.75)
+    private var phonePages: some View {
+        TabView(selection: selectedTab) {
+            phoneTab(.home, "Home", "house") {
+                NavigationStack {
+                    HomeView().browseHeader("Home") {}
+                }
             }
-            .frame(maxWidth: .infinity, minHeight: landscape ? 44 : 52)
-            .background(active ? accent.opacity(0.14) : Color.clear, in: Capsule())
-            .contentShape(Rectangle())
+            phoneTab(.libraries, "Library", "rectangle.stack") {
+                NavigationStack(path: libraryPath) {
+                    libraryIndex
+                }
+            }
+            phoneTab(.watchlist, "Watchlist", "bookmark") {
+                NavigationStack {
+                    WatchlistView().browseHeader("Watchlist") {}
+                }
+            }
+            phoneTab(.search, "Search", "magnifyingglass") {
+                NavigationStack {
+                    SearchView().browseHeader("Search") {}
+                }
+            }
+            phoneTab(.settings, "Settings", "gearshape") {
+                NavigationStack {
+                    SettingsView().browseHeader("Settings") {}
+                }
+            }
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(active ? accent : Color.primary.opacity(0.72))
-        .accessibilityLabel(name)
-        .accessibilityIdentifier("tab." + name)
-        .accessibilityAddTraits(active ? .isSelected : [])
+        // The tab content and scene overlay live in separate hosting views.
+        // Compare their bottom edges in the same window as the bar collapses.
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: {
+            tabViewBottom = $0
+        }
+    }
+
+    // Keep the video in the scene overlay so switching tabs preserves playback.
+    // Lists and forms need a scroll margin to clear the floating player.
+    private func phoneTab<Page: View>(
+        _ destination: SidebarDestination, _ name: LocalizedStringKey, _ symbol: String,
+        @ViewBuilder page: () -> Page
+    ) -> some View {
+        page()
+            .contentMargins(.bottom, videoClearance, for: .scrollContent)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if selectedTab.wrappedValue == destination {
+                    // The stack keeps a measurable edge even without a track.
+                    VStack(spacing: 0) {
+                        MusicMiniPlayerView(music: appState.musicPlayer)
+                    }
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                        tabAccessoryFrame = $0
+                    }
+                    .background {
+                        if #available(iOS 26, *), minimized, !voiceOver, !reduceMotion {
+                            TabBarSpaceReader(space: $spaceBesideTab)
+                                .allowsHitTesting(false)
+                                .onDisappear { spaceBesideTab = 0 }
+                        }
+                    }
+                }
+            }
+            .tabItem { Label(name, systemImage: symbol) }
+            .tag(destination)
     }
 
     private var sidebarTitle: some View {
@@ -179,27 +216,47 @@ struct iOSRootView: View {
     private var iPadSplitView: some View {
         VStack(spacing: 0) {
             NavigationSplitView {
-                List(selection: $appState.selection) {
-                    Section {
-                        ForEach(appState.orderedShortcuts(SidebarShortcut.main).filter { appState.sidebarVisible($0.id) }) { shortcut in
-                            Label(shortcut.title, systemImage: shortcut.icon).tag(shortcut.destination)
-                        }
-                    }
-                    if !appState.libraries.isEmpty {
-                        Section("Libraries") {
-                            ForEach(appState.visibleLibraries, id: \.scopedID) { lib in
-                                LibraryLabel(library: lib)
-                                    .tag(SidebarDestination.library("\(lib.serverId)::\(lib.id)"))
+                VStack(spacing: 0) {
+                    List(selection: $appState.selection) {
+                        Section {
+                            ForEach(appState.orderedShortcuts(SidebarShortcut.main).filter { appState.sidebarVisible($0.id) }) { shortcut in
+                                Label(shortcut.title, systemImage: shortcut.icon).tag(shortcut.destination)
                             }
                         }
-                    }
-                    Section("More") {
-                        ForEach(appState.orderedShortcuts(SidebarShortcut.more).filter { appState.sidebarVisible($0.id) }) { shortcut in
-                            Label(shortcut.title, systemImage: shortcut.icon).tag(shortcut.destination)
+                        if !appState.libraries.isEmpty {
+                            Section("Libraries") {
+                                ForEach(appState.visibleLibraries, id: \.scopedID) { lib in
+                                    let destination = SidebarDestination.library(lib.scopedID)
+                                    LibraryLabel(library: lib, selected: appState.selection == destination)
+                                        .tag(destination)
+                                }
+                            }
                         }
-                        Label("Settings", systemImage: "gearshape").tag(SidebarDestination.settings)
+                        Section("More") {
+                            ForEach(appState.orderedShortcuts(SidebarShortcut.more).filter { appState.sidebarVisible($0.id) }) { shortcut in
+                                Label(shortcut.title, systemImage: shortcut.icon).tag(shortcut.destination)
+                            }
+                            Label("Settings", systemImage: "gearshape").tag(SidebarDestination.settings)
+                        }
                     }
+                    .contentMargins(.top, 0, for: .scrollContent)
+                    .scrollContentBackground(.hidden)
+                    Divider()
+                    Button { appState.showProfileSwitcher = true } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "person.crop.circle.fill").font(.title2)
+                            Text(appState.activeProfile?.name ?? "Default")
+                                .font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.secondary)
+                        }
+                        .frame(minHeight: 48)
+                        .padding(.horizontal, 18)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
+                .navigationSplitViewColumnWidth(min: 238, ideal: 268, max: 312)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     if #available(iOS 26, *) {
@@ -209,17 +266,6 @@ struct iOSRootView: View {
                         ToolbarItem(placement: .topBarLeading) { sidebarTitle }
                     }
                 }
-                .contentMargins(.top, 0, for: .scrollContent)
-                .scrollContentBackground(.hidden)
-                .safeAreaInset(edge: .bottom) {
-                    Button { appState.showProfileSwitcher = true } label: {
-                        Label(appState.activeProfile?.name ?? "Default", systemImage: "person.crop.circle")
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding()
-                    }
-                    .foregroundStyle(.primary)
-                }
                 .background(CinlumTheme.sidebar.ignoresSafeArea())
             } detail: {
                 NavigationStack {
@@ -227,6 +273,7 @@ struct iOSRootView: View {
                     case .home: HomeView()
                     case .discover: DiscoverView()
                     case .explore: ExploreView()
+                    case .watchlist: WatchlistView()
                     case .search: SearchView()
                     case .library(let key):
                         if let lib = appState.libraries.first(where: { "\($0.serverId)::\($0.id)" == key }) {
@@ -234,32 +281,70 @@ struct iOSRootView: View {
                         } else {
                             HomeView()
                         }
-                    case .playlists: iPadPlaylistsView()
+                    case .libraries: libraryIndex
+                    case .playlists: PlaylistsView()
                     case .liveTV: LiveTVView()
                     case .downloads: DownloadsView()
                     case .watchTogether: WatchTogetherView()
                     case .settings: SettingsView()
                     }
                 }
+                .contentMargins(.bottom, videoClearance, for: .scrollContent)
             }
             MusicMiniPlayerView(music: appState.musicPlayer)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { musicBarHeight = $0 }
         }
     }
 }
 
-private struct PhoneTabGlass: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+// A minimized tab bar keeps its full frame and safe area. Measure the room
+// beside the visible controls so taps and scrolling both move the player.
+@available(iOS 26, *)
+private struct TabBarSpaceReader: UIViewRepresentable {
+    @Binding var space: CGFloat
 
-    @ViewBuilder func body(content: Content) -> some View {
-        if reduceTransparency {
-            content.background(CinlumTheme.sidebar, in: Capsule())
-                .overlay(Capsule().strokeBorder(.primary.opacity(0.15)))
-        } else if #available(iOS 26, *) {
-            content.glassEffect(.regular, in: Capsule())
-        } else {
-            content.background(.regularMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(.primary.opacity(0.1)))
-                .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+    func makeUIView(context: Context) -> Reader {
+        let reader = Reader()
+        reader.report = { space = $0 }
+        return reader
+    }
+
+    func updateUIView(_ reader: Reader, context: Context) {}
+
+    final class Reader: UIView {
+        var report: ((CGFloat) -> Void)?
+        private weak var bar: UITabBar?
+        private var previous: CGFloat?
+        // A passive link only observes updates UIKit is already producing.
+        private lazy var updates = UIUpdateLink(view: self) { [weak self] _, _ in self?.measure() }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            bar = nil
+            previous = nil
+            updates.isEnabled = window != nil
+        }
+
+        private func measure() {
+            if bar == nil {
+                var responder = next
+                while let current = responder, bar == nil {
+                    bar = (current as? UIViewController)?.tabBarController?.tabBar
+                    responder = current.next
+                }
+            }
+            guard let bar else { return }
+            let controls = bar.subviews.reduce(CGRect.null) { area, view in
+                view.isHidden || view.frame.isEmpty ? area : area.union(view.frame)
+            }
+            let free = MiniPlayerLayout.trailingSpace(
+                beside: bar.isHidden ? .null : controls, in: bar.safeAreaLayoutGuide.layoutFrame,
+                rightToLeft: bar.effectiveUserInterfaceLayoutDirection == .rightToLeft
+            )
+            if previous != free {
+                previous = free
+                report?(free)
+            }
         }
     }
 }
@@ -326,81 +411,44 @@ private extension View {
     }
 }
 
+// The phone's fixed header covers the native spinner once the pull settles.
+struct HomeRefreshPreference: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
 private struct BrowseHeader<Actions: View>: ViewModifier {
     @EnvironmentObject private var appState: AppState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var refreshing = false
     let title: String
     let buttons: Actions
 
     func body(content: Content) -> some View {
         content.toolbar(.hidden, for: .navigationBar)
+            .onPreferenceChange(HomeRefreshPreference.self) { refreshing = $0 }
             .safeAreaInset(edge: .top, spacing: 0) {
                 HStack(spacing: 12) {
                     Text(title).cinlumText(.page)
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("heading." + title)
+                    if refreshing {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(CinlumTheme.accent(from: appState.settings.accentHex))
+                            .accessibilityLabel("Refreshing Home")
+                            .transition(.opacity)
+                    }
                     Spacer()
                     buttons.buttonStyle(.plain).foregroundStyle(.tint).font(.title2)
                 }
                 .frame(minHeight: 48)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: refreshing)
                 .padding(.leading, CinlumLayout.inset)
                 .padding(.trailing, 10)
                 .background(CinlumTheme.background(for: appState.settings.themeMode))
             }
-    }
-}
-
-private struct iPadPlaylistsView: View {
-    @EnvironmentObject private var appState: AppState
-    @State private var items: [MediaItem]?
-    @State private var failure: String?
-    @State private var request = UUID()
-
-    var body: some View {
-        List(items ?? [], id: \.scopedID) { item in
-            NavigationLink {
-                MediaDetailView(serverId: item.serverId, itemId: item.id, previewItem: item)
-            } label: {
-                Label {
-                    VStack(alignment: .leading) {
-                        Text(item.title)
-                        Text(item.serverName).font(.subheadline).foregroundStyle(.secondary)
-                    }
-                } icon: { Image(systemName: "music.note.list") }
-            }
-        }
-        .overlay {
-            if let failure {
-                ContentUnavailableView {
-                    Label("Couldn’t Load Playlists", systemImage: "wifi.exclamationmark")
-                } description: {
-                    Text(failure)
-                } actions: {
-                    Button("Retry") { Task { await load() } }
-                }
-            } else if items == nil {
-                ProgressView()
-            } else if items?.isEmpty == true {
-                ContentUnavailableView("No Playlists", systemImage: "music.note.list",
-                    description: Text("Playlists from your connected Plex servers appear here."))
-            }
-        }
-        .navigationTitle("Playlists")
-        .task(id: appState.profileRevision) { await load() }
-        .refreshable { await load() }
-    }
-
-    private func load() async {
-        let id = UUID()
-        request = id
-        failure = nil
-        do {
-            let playlists = try await appState.engine.getPlaylists()
-            guard !Task.isCancelled, id == request else { return }
-            items = playlists
-        } catch {
-            guard !Task.isCancelled, id == request else { return }
-            items = nil
-            failure = error.userFacingMessage
-        }
     }
 }

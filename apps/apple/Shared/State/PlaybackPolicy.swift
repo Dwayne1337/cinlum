@@ -419,6 +419,26 @@ enum RequestSeasons {
 }
 
 extension MediaItem {
+    var canMarkWatched: Bool { [.movie, .show, .season, .episode, .clip].contains(mediaType) }
+    var canDownload: Bool { [.movie, .episode, .track, .album, .clip].contains(mediaType) }
+
+    // A partially watched season can be completed or cleared. Some servers
+    // omit the count, so keep both choices available in that case.
+    var canMarkUnwatched: Bool {
+        guard canMarkWatched else { return false }
+        if isWatched || viewOffsetMs > 0 { return true }
+        return (mediaType == .show || mediaType == .season) && viewedLeafCount != 0
+    }
+
+    func seasonEpisodes(in children: [MediaItem]) -> [MediaItem] {
+        guard mediaType == .season else { return [] }
+        var seen = Set<String>()
+        return children.filter {
+            $0.mediaType == .episode && $0.serverId == serverId && ($0.parentId == nil || $0.parentId == id)
+                && seen.insert($0.id).inserted
+        }
+    }
+
     var plexDiscoverKey: String? {
         guard mediaType == .movie || mediaType == .show,
               let guid = externalIds.plexGuid,

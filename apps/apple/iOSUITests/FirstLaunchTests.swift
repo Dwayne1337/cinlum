@@ -30,11 +30,19 @@ final class FirstLaunchTests: XCTestCase {
             }
         }
 
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            XCUIDevice.shared.orientation = .portrait
+        }
         app.launch()
         if UIDevice.current.userInterfaceIdiom == .phone {
             XCTAssertTrue(app.images["Cinlum"].waitForExistence(timeout: 20))
             XCTAssertFalse(app.buttons["Cinlum profiles"].exists)
-            XCTAssertFalse(app.buttons["tab.Discover"].exists)
+            let tabs = app.tabBars.firstMatch
+            XCTAssertTrue(tabs.waitForExistence(timeout: transition))
+            let titles = ["Home", "Library", "Watchlist", "Search", "Settings"]
+            XCTAssertEqual(tabs.buttons.allElementsBoundByIndex.map(\.label), titles)
+            XCTAssertEqual(tabs.frame.maxY, app.frame.maxY, accuracy: 1)
+            XCTAssertGreaterThanOrEqual(tabs.buttons["Settings"].frame.height, 44)
             tap(app.buttons["Add server"])
         }
         XCTAssertTrue(app.staticTexts["Connect Media Server"].waitForExistence(timeout: 20))
@@ -56,7 +64,7 @@ final class FirstLaunchTests: XCTestCase {
 
         // The iPad sidebar exposes both the row text and its decorative icon as "Home".
         func destination(_ title: String) -> XCUIElement {
-            UIDevice.current.userInterfaceIdiom == .pad ? app.staticTexts[title] : app.buttons["tab." + title]
+            UIDevice.current.userInterfaceIdiom == .pad ? app.staticTexts[title] : app.tabBars.buttons[title]
         }
         func heading(_ title: String) -> XCUIElement {
             UIDevice.current.userInterfaceIdiom == .pad ? app.navigationBars[title] : app.staticTexts["heading." + title]
@@ -64,6 +72,9 @@ final class FirstLaunchTests: XCTestCase {
         func selectDestination(_ title: String) {
             tap(destination(title))
         }
+        selectDestination("Watchlist")
+        XCTAssertTrue(heading("Watchlist").waitForExistence(timeout: transition))
+        XCTAssertTrue(app.staticTexts["Connect Plex"].waitForExistence(timeout: transition))
         if UIDevice.current.userInterfaceIdiom == .pad {
             selectDestination("Playlists")
             XCTAssertTrue(app.staticTexts["No Playlists"].waitForExistence(timeout: transition))
@@ -71,9 +82,12 @@ final class FirstLaunchTests: XCTestCase {
         if UIDevice.current.userInterfaceIdiom == .phone {
             defer { XCUIDevice.shared.orientation = .portrait }
             selectDestination("Library")
-            tap(app.buttons["Discover"])
-            XCTAssertTrue(app.navigationBars["Discover"].waitForExistence(timeout: transition))
-            tap(app.navigationBars["Discover"].buttons.firstMatch)
+            tap(app.buttons["From Your Servers"])
+            XCTAssertTrue(app.navigationBars["From Your Servers"].waitForExistence(timeout: transition))
+            tap(app.navigationBars["From Your Servers"].buttons.firstMatch)
+            tap(app.buttons["Playlists"])
+            XCTAssertTrue(app.staticTexts["No Playlists"].waitForExistence(timeout: transition))
+            tap(app.navigationBars["Playlists"].buttons.firstMatch)
             for orientation in [UIDeviceOrientation.landscapeLeft, .landscapeRight] {
                 XCUIDevice.shared.orientation = orientation
                 XCTAssertTrue(destination("Library").wait(for: \.isSelected, toEqual: true, timeout: transition))
@@ -82,14 +96,28 @@ final class FirstLaunchTests: XCTestCase {
                 XCTAssertGreaterThan(app.frame.width, app.frame.height)
                 XCTAssertLessThan(heading("Library").frame.minX, app.frame.width * 0.2)
                 XCTAssertEqual(tabs.midX, app.frame.midX, accuracy: 3)
-                XCTAssertLessThanOrEqual(tabs.width, 480)
-                XCTAssertGreaterThanOrEqual(destination("Settings").frame.height, 44)
-                XCTAssertTrue(destination("Settings").isHittable)
+                XCTAssertTrue(app.frame.contains(tabs))
+                XCTAssertEqual(app.tabBars.firstMatch.frame.maxY, app.frame.maxY, accuracy: 1)
+                // In compact height UIKit chooses a shorter, inline tab layout.
+                selectDestination("Settings")
+                XCTAssertTrue(heading("Settings").waitForExistence(timeout: transition))
+                selectDestination("Library")
+                XCTAssertTrue(heading("Library").waitForExistence(timeout: transition))
             }
+            selectDestination("Search")
+            XCTAssertTrue(heading("Search").waitForExistence(timeout: transition))
             selectDestination("Home")
         }
         selectDestination("Settings")
         XCTAssertTrue(heading("Settings").waitForExistence(timeout: transition))
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            let last = app.buttons["Data & Backup"]
+            app.swipeUp()
+            tap(last)
+            XCTAssertTrue(app.navigationBars["Data & Backup"].waitForExistence(timeout: transition))
+            tap(app.navigationBars["Data & Backup"].buttons.firstMatch)
+            app.swipeDown()
+        }
         tap(app.buttons["Home Screen"])
         XCTAssertTrue(app.navigationBars["Home Screen"].waitForExistence(timeout: transition))
         XCTAssertFalse(app.switches["Featured Banner"].exists)

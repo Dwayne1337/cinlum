@@ -80,7 +80,9 @@ enum SidebarDestination: Hashable {
     case home
     case discover
     case explore
+    case watchlist
     case search
+    case libraries
     case library(String) // "\(serverId)::\(libraryId)"
     case playlists
     case liveTV
@@ -90,10 +92,11 @@ enum SidebarDestination: Hashable {
 
     func tvTab(hidden: [String]) -> SidebarDestination {
         switch self {
-        case .home, .playlists, .settings: return self
-        case .library: return .playlists
+        case .home, .libraries, .settings: return self
+        case .library, .playlists: return .libraries
         case .downloads: return .home
         case .discover: return hidden.contains("discover") ? .home : self
+        case .watchlist: return hidden.contains("watchlist") ? .home : self
         case .explore: return hidden.contains("explore") ? .home : self
         case .search: return hidden.contains("search") ? .home : self
         case .liveTV: return hidden.contains("liveTV") ? .home : self
@@ -103,7 +106,7 @@ enum SidebarDestination: Hashable {
 
     var libraryPath: [SidebarDestination] {
         switch self {
-        case .discover, .liveTV, .downloads, .watchTogether, .explore, .library: return [self]
+        case .discover, .playlists, .liveTV, .downloads, .watchTogether, .explore, .library: return [self]
         default: return []
         }
     }
@@ -925,33 +928,48 @@ final class AppState: ObservableObject {
             } else {
                 entries = [item]
             }
-            var failures = 0
-            var lastError = ""
-            for entry in entries {
-                guard action.revision == profileRevision, !Task.isCancelled else { return }
-                do {
-                    _ = try await engine.enqueueDownloadForProfile(profileId: action.owner.profileId, item: entry,
-                        versionId: item.mediaType == .album ? nil : versionID)
-                } catch {
-                    failures += 1
-                    lastError = error.userFacingMessage
-                }
-                guard action.revision == profileRevision else { return }
-                refreshDownloads()
-            }
-            if failures > 0 {
-                errorBanner = entries.count == 1 ? lastError : "Could not queue \(failures) of \(entries.count) tracks. \(lastError)"
-            }
+            await enqueueEntries(entries, action: action, versionID: item.mediaType == .album ? nil : versionID)
         } catch { if action.revision == profileRevision { errorBanner = error.userFacingMessage } }
     }
 
+    func enqueueSeason(_ season: MediaItem, episodes: [MediaItem], action: MediaAction) async {
+        await enqueueEntries(season.seasonEpisodes(in: episodes), action: action, versionID: nil)
+    }
+
+    private func enqueueEntries(_ entries: [MediaItem], action: MediaAction, versionID: String?) async {
+        var failures = 0
+        var lastError = ""
+        for entry in entries {
+            guard action.revision == profileRevision, action.owner.serverId == entry.serverId, !Task.isCancelled else { return }
+            do {
+                _ = try await engine.enqueueDownloadForProfile(profileId: action.owner.profileId, item: entry,
+                                                              versionId: versionID)
+            } catch {
+                failures += 1
+                lastError = error.userFacingMessage
+            }
+            guard action.revision == profileRevision else { return }
+            refreshDownloads()
+        }
+        if failures > 0 {
+            let kind = entries.first?.mediaType == .episode ? "episodes" : "tracks"
+            errorBanner = entries.count == 1 ? lastError : "Could not queue \(failures) of \(entries.count) \(kind). \(lastError)"
+        }
+    }
+
     func addToWatchlist(_ key: String) {
+        Task { [profileRevision] in await setWatchlist(key, add: true, revision: profileRevision) }
+    }
+
+    func setWatchlist(_ key: String, add: Bool, revision: UUID) async {
+        guard revision == profileRevision else { return }
         guard let profile = activeProfile?.id else { return }
-        let revision = profileRevision
-        Task {
+        do {
+            try await engine.toggleWatchlistForProfile(profileId: profile, ratingKey: key, add: add)
             guard revision == profileRevision else { return }
-            do { try await engine.toggleWatchlistForProfile(profileId: profile, ratingKey: key, add: true) }
-            catch { if revision == profileRevision { errorBanner = error.userFacingMessage } }
+            await refreshExplore()
+        } catch {
+            if revision == profileRevision { errorBanner = error.userFacingMessage }
         }
     }
 
@@ -987,6 +1005,7 @@ final class AppState: ObservableObject {
         itemId: String,
         item: MediaItem? = nil,
         versionId: String? = nil,
+        fromBeginning: Bool = false,
         quality: TranscodeQuality? = nil,
         downloadID: String? = nil,
         live: LiveTvChannel? = nil,
@@ -1079,7 +1098,11 @@ final class AppState: ObservableObject {
             }
             musicPlayer.yieldToVideo()
             if live == nil && resolvedItem.mediaType != .channel {
-                resume.apply(to: &session, profile: profile, server: resolvedItem.serverId, item: resolvedItem.id)
+                if fromBeginning {
+                    session.resumePositionMs = 0
+                } else {
+                    resume.apply(to: &session, profile: profile, server: resolvedItem.serverId, item: resolvedItem.id)
+                }
             }
             playbackScenes.present(in: scene)
             pendingOffset = nil
@@ -1142,7 +1165,7 @@ final class AppState: ObservableObject {
             sortTitle: nil, subtitle: download.subtitle, summary: nil, tagline: nil, year: nil,
             contentRating: nil, rating: nil, audienceRating: nil, durationMs: download.durationMs, viewOffsetMs: 0,
             isWatched: false, isFavorite: false, thumbUrl: download.thumbUrl, artUrl: nil,
-            clearLogoUrl: nil, parentId: nil, parentTitle: nil, grandparentId: nil, grandparentTitle: nil,
+            squareArtUrl: nil, clearLogoUrl: nil, parentId: nil, parentTitle: nil, grandparentId: nil, grandparentTitle: nil,
             indexNumber: nil, parentIndexNumber: nil, childCount: nil, leafCount: nil, viewedLeafCount: nil,
             studio: nil, genres: [], badges: .init(resolution: nil, isHdr: false, isDolbyVision: false,
                 audioCodec: nil, audioChannels: nil, isAtmos: false),
