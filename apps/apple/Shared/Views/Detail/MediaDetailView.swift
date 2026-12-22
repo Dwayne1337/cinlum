@@ -28,6 +28,12 @@ struct MediaDetailView: View {
     let itemId: String
     var previewItem: MediaItem? = nil
     var initialSeasonID: String? = nil
+    var isPlexParent = false
+
+    private var prefersSeriesOverview: Bool {
+        guard let previewItem else { return isPlexParent }
+        return previewItem.serverType == .plex && (previewItem.mediaType == .show || previewItem.mediaType == .season)
+    }
 
     @Environment(\.playbackScene) private var scene
     @EnvironmentObject private var appState: AppState
@@ -207,33 +213,50 @@ struct MediaDetailView: View {
             }
             isLoading = true
             let request = details.begin()
+            let revision = appState.profileRevision
             loadError = nil
             let primary: MediaDetail?
             do {
+                if prefersSeriesOverview {
+                    // An episode's parent link has no preview. Make the series and
+                    // its season picker usable before Plex computes optional hubs.
+                    let overview = try await appState.engine.getSeriesOverview(serverId: serverId, itemId: itemId)
+                    guard !Task.isCancelled, revision == appState.profileRevision else { return }
+                    details.publish(overview, request: request)
+                    isLoading = false
+                    if let full = try? await appState.engine.getMediaDetail(serverId: serverId, itemId: itemId),
+                       !Task.isCancelled, revision == appState.profileRevision,
+                       full.item.scopedID == overview.item.scopedID {
+                        details.publish(full, request: request)
+                    }
+                    return
+                }
                 primary = try await appState.engine.getMediaDetail(serverId: serverId, itemId: itemId)
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, revision == appState.profileRevision else { return }
                 loadError = error.userFacingMessage
                 primary = nil
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, revision == appState.profileRevision else { return }
             isLoading = false
             guard let seed = primary?.item ?? previewItem else { return }
             if let primary { details.publish(primary, request: request) }
             let others = await PlaybackVersion.otherCopies(of: seed, preview: previewItem, engine: appState.engine)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, revision == appState.profileRevision else { return }
             details.replaceCopies(others, primary: key, request: request)
         }
         #if os(iOS)
         .task(id: "\(season?.scopedID ?? "")::\(seasonRetry)") {
             guard let season else { return }
+            let revision = appState.profileRevision
             seasonFailure = nil
             do {
-                let page = try await appState.engine.getMediaDetail(serverId: season.serverId, itemId: season.id)
-                guard !Task.isCancelled, page.item.scopedID == season.scopedID else { return }
+                let page = try await appState.engine.getSeriesOverview(serverId: season.serverId, itemId: season.id)
+                guard !Task.isCancelled, revision == appState.profileRevision,
+                      page.item.scopedID == season.scopedID else { return }
                 seasonPage = page
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, revision == appState.profileRevision else { return }
                 seasonFailure = (season.scopedID, error.userFacingMessage)
             }
         }
@@ -903,7 +926,7 @@ private struct EpisodeHierarchy: View {
         if let id, id != item.id {
             NavigationLink {
                 MediaDetailView(serverId: item.serverId, itemId: id,
-                                initialSeasonID: initialSeasonID)
+                                initialSeasonID: initialSeasonID, isPlexParent: item.serverType == .plex)
             } label: {
                 HStack(spacing: 5) {
                     Text(label)

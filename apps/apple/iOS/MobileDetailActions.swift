@@ -145,12 +145,13 @@ struct MobileDetailActions: View {
             let isSeason = item.mediaType == .season
             if let id = isSeason ? parents.seasonID : parents.seriesID, id != item.id {
                 NavigationLink {
-                    MediaDetailView(serverId: item.serverId, itemId: id, initialSeasonID: isSeason ? item.id : parents.seasonID)
+                    MediaDetailView(serverId: item.serverId, itemId: id, initialSeasonID: isSeason ? item.id : parents.seasonID,
+                                    isPlexParent: item.serverType == .plex)
                 } label: { Label("View Series", systemImage: "tv") }
             }
             if !isSeason, let id = parents.seasonID, id != item.id {
                 NavigationLink {
-                    MediaDetailView(serverId: item.serverId, itemId: id)
+                    MediaDetailView(serverId: item.serverId, itemId: id, isPlexParent: item.serverType == .plex)
                 } label: { Label("View Season", systemImage: "rectangle.stack") }
             }
         } else if item.mediaType == .show, let season {

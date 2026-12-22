@@ -202,6 +202,13 @@ struct HomeLoadingCheck {
         precondition(fallback.movies[0].serverId == grouped.serverId && fallback.movies[0].alternateCopies.isEmpty)
         let hd = try await engine.getMediaDetail(serverId: "test-server", itemId: "1")
         ViewFixtures.checkDetails(hd)
+        let series = try await engine.getSeriesOverview(serverId: "test-server", itemId: "series")
+        precondition(series.item.title == "Dexter" && series.children.map(\.id) == ["season"])
+        precondition(series.children.first?.indexNumber == 6)
+        do {
+            _ = try await engine.getMediaDetail(serverId: "test-server", itemId: "series")
+            fatalError("The test server should reject the optional related hubs")
+        } catch CinlumError.Network { }
         for preview in [search.movies[0], hd.item] {
             let alternates = await PlaybackVersion.otherCopies(of: hd.item, preview: preview, engine: engine)
             precondition(alternates.failed.isEmpty)
