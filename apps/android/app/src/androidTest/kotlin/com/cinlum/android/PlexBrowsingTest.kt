@@ -1,0 +1,156 @@
+package com.cinlum.android
+
+import android.net.Uri
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import uniffi.cinlum_core.*
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.SocketException
+import java.util.UUID
+import kotlin.concurrent.thread
+
+@RunWith(AndroidJUnit4::class)
+class PlexBrowsingTest {
+    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    private fun waitFor(label: String) {
+        compose.waitUntil(20_000) { compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun withLibrary(test: (LibraryModel, String) -> Unit) {
+        waitFor("Welcome to Cinlum")
+        val model = compose.runOnUiThread { ViewModelProvider(compose.activity)[LibraryModel::class.java] }
+        val engine = model.engine
+        val id = UUID.randomUUID().toString()
+        PlexFixture(id).use { server ->
+            engine.addManualServer(ServerConnection(id, "Test Plex", ServerType.PLEX, server.url, emptyList(),
+                "fixture-token", null, id, true, true, engine.activeProfile().id))
+            try {
+                test(model, id)
+            } finally {
+                compose.runOnIdle { model.navigation.clear() }
+                engine.removeServer(id)
+            }
+        }
+    }
+
+    @Test fun episodeSynopsisAndBothParentLinks() = withLibrary { model, id ->
+        compose.runOnUiThread { model.navigation.add(Page.Details(id, "10")) }
+        waitFor("S6 – E10 ›")
+        val list = compose.onNode(hasScrollToIndexAction())
+        list.performScrollToNode(hasText("Read more"))
+        compose.onNodeWithText("One. Two!").assertIsDisplayed()
+        compose.onNodeWithText("One. Two! Three.").assertDoesNotExist()
+        compose.onNodeWithText("Read more").performClick()
+        compose.onNodeWithText("One. Two! Three.").assertIsDisplayed()
+        compose.onNodeWithText("Read less").performClick()
+        list.performScrollToIndex(0)
+        compose.onNodeWithText("Dexter ›").performClick()
+        waitFor("Dexter")
+        list.performScrollToNode(hasText("Season 6"))
+        compose.onNodeWithText("Season 6").performClick()
+        waitFor("Season 6")
+        list.performScrollToNode(hasText("E10 · A new case"))
+        compose.onNodeWithText("E10 · A new case").performClick()
+        waitFor("S6 – E10 ›")
+        compose.onNodeWithText("S6 – E10 ›").performClick()
+        waitFor("Season 6")
+        list.performScrollToNode(hasText("E11 · The next case"))
+        compose.onNodeWithText("E11 · The next case").assertIsDisplayed()
+    }
+
+    @Test fun automaticPagingBeyond120AndUnwatchedReset() = withLibrary { model, id ->
+        val section = LibrarySection("2", id, "Test Plex", ServerType.PLEX, "Movies", LibraryKind.MOVIES, 137, null)
+        val library = Page.Library(section)
+        compose.runOnUiThread { model.navigation.add(library) }
+        val grid = compose.onAllNodes(hasScrollToIndexAction()).onFirst()
+        for (size in listOf(60, 120, 137)) {
+            compose.waitUntil(15_000) { compose.runOnUiThread { library.media.size >= size } }
+            grid.performScrollToIndex(size)
+        }
+        compose.onNodeWithText("Movie 137").assertIsDisplayed()
+        compose.runOnIdle { assertFalse(library.more) }
+        grid.performScrollToIndex(0)
+        compose.onNodeWithText("Favorites").assertDoesNotExist()
+        compose.onNodeWithText("Unwatched").performClick()
+        waitFor("Unseen")
+        compose.runOnIdle {
+            assertEquals(1, library.media.size)
+            assertFalse(library.more)
+        }
+        compose.onNodeWithText("Unwatched").performClick()
+        waitFor("Movie 1")
+    }
+}
+
+// Use the real Rust client, including Plex identity checks and pagination.
+private class PlexFixture(private val id: String) : AutoCloseable {
+    private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+    val url = "http://127.0.0.1:${listener.localPort}"
+    private val show = """{"ratingKey":"1","type":"show","title":"Dexter","childCount":2}"""
+    private val season = """{"ratingKey":"6","type":"season","title":"Season 6","parentRatingKey":"1","index":6,"leafCount":2}"""
+    private fun episode(n: Int, title: String) = """{"ratingKey":"$n","type":"episode","title":"$title",
+        "grandparentRatingKey":"1","grandparentTitle":"Dexter","parentRatingKey":"6","parentTitle":"Season 6",
+        "parentIndex":6,"index":$n,"summary":"One. Two! Three.","duration":2940000}"""
+    private val first = episode(10, "A new case")
+    private val next = episode(11, "The next case")
+
+    private fun response(uri: Uri): String {
+        var offset = 0
+        var total = 0
+        val items = when (uri.path) {
+            "/identity" -> return """{"MediaContainer":{"machineIdentifier":"$id"}}"""
+            "/library/metadata/1" -> listOf(show)
+            // Plex counts the navigation directory in size, but not in childCount.
+            "/library/metadata/1/children" -> return """{"MediaContainer":{"size":3,
+                "Directory":[{"title":"All episodes","key":"/library/metadata/1/allLeaves"}],"Metadata":[
+                {"ratingKey":"20","type":"season","title":"Specials","index":0},$season]}}"""
+            "/library/metadata/6" -> listOf(season)
+            "/library/metadata/10" -> listOf(first)
+            "/library/metadata/11" -> listOf(next)
+            "/library/metadata/6/children" -> listOf(first, next)
+            "/library/sections/2/all" -> {
+                offset = uri.getQueryParameter("X-Plex-Container-Start")!!.toInt()
+                val limit = uri.getQueryParameter("X-Plex-Container-Size")!!.toInt()
+                val unseen = uri.getQueryParameter("unwatched") == "1"
+                total = if (unseen) 1 else 137
+                (offset + 1..minOf(offset + limit, total)).map { n ->
+                    val title = if (unseen) "Unseen" else "Movie $n"
+                    """{"ratingKey":"$n","type":"movie","title":"$title"}"""
+                }
+            }
+            else -> emptyList()
+        }
+        return """{"MediaContainer":{"size":${items.size},"offset":$offset,
+            "totalSize":${maxOf(total, items.size)},"Metadata":[${items.joinToString()}]}}"""
+    }
+
+    private val worker = thread(isDaemon = true) {
+        while (!listener.isClosed) {
+            val socket = try { listener.accept() } catch (_: SocketException) { break }
+            socket.use {
+                it.soTimeout = 5000
+                val input = it.getInputStream().bufferedReader()
+                val target = input.readLine()?.split(" ")?.getOrNull(1) ?: return@use
+                while (!input.readLine().isNullOrEmpty()) Unit
+                // Relative request targets can include ':' in a Plex sort or transcode path.
+                val body = response(Uri.parse(url + target)).toByteArray()
+                val output = it.getOutputStream()
+                output.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                output.write(body)
+            }
+        }
+    }
+
+    override fun close() {
+        listener.close()
+        worker.join(2000)
+    }
+}

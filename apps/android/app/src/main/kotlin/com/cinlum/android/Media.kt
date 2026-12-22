@@ -15,6 +15,7 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -148,7 +149,8 @@ private fun LibraryGrid(engine: CinlumEngine, page: Page.Library, open: (Page) -
     }
     LazyVerticalGrid(GridCells.Adaptive(108.dp), state = grid,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        contentPadding = PaddingValues(bottom = 24.dp + LocalVideoInset.current)) {
         item(span = { GridItemSpan(maxLineSpan) }) { LibraryFilters(engine, page, open) }
         items(media) { row ->
             Poster(row, { destination ->
@@ -209,7 +211,8 @@ fun Search(model: LibraryModel, state: LibraryState, open: (Page) -> Unit) {
             ) else emptyList()
             val rows = catalog?.rows.orEmpty().filter { it.id != "plex-watchlist" && it.items.isNotEmpty() }
             val loading = model.refreshing || (catalog == null && !failed)
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp),
+                contentPadding = PaddingValues(bottom = LocalVideoInset.current)) {
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Suggested for you", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
@@ -234,7 +237,8 @@ fun Search(model: LibraryModel, state: LibraryState, open: (Page) -> Unit) {
             Load({ delay(350); engine.searchAllServers(term) }) { result ->
                 val sections = listOf("Movies" to result.movies, "Shows" to result.shows,
                     "Episodes" to result.episodes, "Music" to result.music).filter { it.second.isNotEmpty() }
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(20.dp),
+                    contentPadding = PaddingValues(bottom = LocalVideoInset.current)) {
                     searchMessage(sections.isNotEmpty() || result.people.isNotEmpty(), result.failedServers)?.let { message ->
                         item { Caption(message) }
                     }
@@ -255,7 +259,7 @@ internal fun synopsisPreview(text: String): String? {
 }
 
 @Composable
-private fun Synopsis(text: String) {
+internal fun Synopsis(text: String) {
     val preview = remember(text) { synopsisPreview(text) }
     var expanded by rememberSaveable(text) { mutableStateOf(false) }
     Column {
@@ -280,10 +284,54 @@ private fun EpisodeLinks(item: MediaItem, preview: MediaItem?, open: (Page) -> U
         for ((label, id) in listOf(series to seriesId, code to seasonId)) {
             if (label.isNullOrBlank()) continue
             if (id.isNullOrBlank() || id == item.id) {
-                Text(label, Modifier.padding(vertical = 12.dp))
+                Text(label, Modifier.padding(vertical = 12.dp), color = Color.White)
             } else {
-                TextButton({ open(Page.Details(item.serverId, id)) }) { Text("$label ›") }
+                TextButton({ open(Page.Details(item.serverId, id)) },
+                    colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) { Text("$label ›") }
             }
+        }
+    }
+}
+
+@Composable
+internal fun DetailArtwork(url: String) {
+    var aspect by remember(url) { mutableFloatStateOf(16f / 9f) }
+    Box(Modifier.fillMaxWidth().aspectRatio(aspect).background(Color.Black)) {
+        AsyncImage(url, null, Modifier.matchParentSize(), contentScale = ContentScale.Fit,
+            onSuccess = { state ->
+                val image = state.result.image
+                if (image.width > 0 && image.height > 0) aspect = image.width.toFloat() / image.height
+            })
+        Box(Modifier.matchParentSize().background(Brush.verticalGradient(
+            0f to Color.Black.copy(alpha = 0.38f), 0.2f to Color.Transparent,
+            0.46f to Color.Black.copy(alpha = 0.12f), 0.76f to Color.Black.copy(alpha = 0.7f),
+            1f to Color.Black
+        )))
+    }
+}
+
+@Composable
+private fun DetailBanner(item: MediaItem, preview: MediaItem?, inset: Dp, open: (Page) -> Unit) {
+    val actions = LocalMediaActions.current
+    val art = item.artUrl ?: item.thumbUrl
+    Box(Modifier.fillMaxWidth().background(Color.Black)) {
+        if (art != null) DetailArtwork(art)
+        Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().statusBarsPadding()
+            .padding(start = inset, end = inset, top = if (art == null) 64.dp else 108.dp, bottom = 16.dp)) {
+            if (item.mediaType == MediaType.EPISODE) EpisodeLinks(item, preview, open)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(item.title, Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, color = Color.White)
+                IconButton({ actions.show(item) }) { Icon(Icons.Outlined.MoreVert, "More actions", tint = Color.White) }
+            }
+            val info = listOfNotNull(item.year, item.contentRating, item.durationMs.takeIf { it > 0 }
+                ?.let { android.text.format.DateUtils.formatElapsedTime(it / 1000) },
+                item.badges.resolution?.let { if (it.toIntOrNull() != null) "${it}p" else it },
+                when {
+                    item.badges.isDolbyVision -> "Dolby Vision"
+                    item.badges.isHdr -> "HDR"
+                    else -> null
+                }, item.serverName)
+            Text(info.joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = Color.White)
         }
     }
 }
@@ -295,24 +343,11 @@ fun Details(engine: CinlumEngine, page: Page.Details, inset: Dp, open: (Page) ->
         val item = detail.item
         val padding = Modifier.padding(horizontal = inset)
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(14.dp),
-            contentPadding = PaddingValues(bottom = 24.dp)) {
+            contentPadding = PaddingValues(bottom = 24.dp + LocalVideoInset.current)) {
             fun row(content: @Composable () -> Unit) {
                 item { Box(padding) { content() } }
             }
-            item {
-                val art = item.artUrl ?: item.thumbUrl
-                if (art != null) {
-                    AsyncImage(art, null, Modifier.fillMaxWidth().aspectRatio(16f / 9), contentScale = ContentScale.Crop)
-                } else Spacer(Modifier.statusBarsPadding().height(64.dp))
-            }
-            if (item.mediaType == MediaType.EPISODE) row { EpisodeLinks(item, page.preview, open) }
-            row {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(item.title, Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
-                    IconButton({ actions.show(item) }) { Icon(Icons.Outlined.MoreVert, "More actions") }
-                }
-            }
-            row { Caption(listOfNotNull(item.year?.toString(), item.contentRating, item.serverName).joinToString(" · ")) }
+            item { DetailBanner(item, page.preview, inset, open) }
             if (item.mediaType.canPlay) {
                 row {
                     PrimaryAction(if (item.viewOffsetMs > 0) "Resume" else "Play", icon = Icons.Outlined.PlayArrow) {
@@ -322,6 +357,12 @@ fun Details(engine: CinlumEngine, page: Page.Details, inset: Dp, open: (Page) ->
             }
             row {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (item.mediaType.canMarkWatched) {
+                        val watched = actions.model.watched(item)
+                        IconToggleButton(watched, { actions.model.markWatched(item, it) }, enabled = !actions.model.saving) {
+                            Icon(Icons.Outlined.CheckCircle, if (watched) "Mark as Unwatched" else "Mark as Watched")
+                        }
+                    }
                     if (item.mediaType.canPlay && item.mediaType != MediaType.CLIP) {
                         val run = rememberAction()
                         OutlinedButton({ run {
@@ -346,9 +387,19 @@ fun Details(engine: CinlumEngine, page: Page.Details, inset: Dp, open: (Page) ->
             if (detail.extras.isNotEmpty()) row { Shelf("Extras", detail.extras, open) }
             items(detail.trackerScores) { Box(padding) { Caption(it.source + " · " + it.value) } }
             item.summary?.let { row { Synopsis(it) } }
-            items(detail.children) { child ->
-                Box(padding) { Entry(child.title, child.subtitle.orEmpty()) { open(Page.Details(child)) } }
+            if (detail.children.isNotEmpty()) {
+                when (item.mediaType) {
+                    MediaType.SHOW -> row { Section("Seasons") }
+                    MediaType.SEASON -> row { Section("Episodes") }
+                    else -> Unit
+                }
             }
+            items(detail.children) { child ->
+                val index = child.indexNumber?.takeIf { child.mediaType == MediaType.EPISODE }
+                val title = if (index != null) "E$index · ${child.title}" else child.title
+                Box(padding) { Entry(title, child.subtitle.orEmpty()) { open(Page.Details(child)) } }
+            }
+            if (detail.directors.isNotEmpty() || detail.cast.isNotEmpty()) row { Section("Cast & Crew") }
             items(detail.directors + detail.cast) { person ->
                 Box(padding) { Entry(person.name, person.role ?: person.kind) { open(Page.Person(person, item.serverId)) } }
             }
@@ -378,7 +429,9 @@ private fun LibraryFilters(engine: CinlumEngine, page: Page.Library, open: (Page
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             item { FilterChip(expanded, { expanded = !expanded }, { Text("Filters") }) }
             item { FilterChip(q.unwatchedOnly, { apply(q.copy(unwatchedOnly = !q.unwatchedOnly)) }, { Text("Unwatched") }) }
-            item { FilterChip(q.favoritesOnly, { apply(q.copy(favoritesOnly = !q.favoritesOnly)) }, { Text("Favorites") }) }
+            if (page.section.serverType != ServerType.PLEX) item {
+                FilterChip(q.favoritesOnly, { apply(q.copy(favoritesOnly = !q.favoritesOnly)) }, { Text("Favorites") })
+            }
             if (page.folder == null) item {
                 FilterChip(q.folderMode, { apply(q.copy(folderMode = !q.folderMode)) }, { Text("Folders") })
             }

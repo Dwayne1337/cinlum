@@ -146,6 +146,9 @@ sealed class Page(val title: String) {
     data object Servers : Page("Servers")
 }
 
+// Scroll the last row clear of floating video without shortening the whole viewport.
+internal val LocalVideoInset = compositionLocalOf { 0.dp }
+
 @Composable
 private fun Browse(model: LibraryModel, state: LibraryState) {
     CompanionListener(model, state.profile.id)
@@ -215,7 +218,14 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
         // animation retracts the bar before lowering the same player beside it.
         val shareRow = mini && showTabs
         val barFraction = if (shareRow) (2 * expansion - 1).coerceAtLeast(0f) else expansion
+        val fullWidth = minOf((maxWidth - 24.dp).coerceAtLeast(0.dp), if (compact) 480.dp else 400.dp)
+        val tabStart = lerp(12.dp, (maxWidth - fullWidth) / 2, barFraction)
+        val tabWidth = lerp(56.dp, fullWidth, barFraction)
         val miniBottom = 8.dp + tabHeight * (2 * expansion).coerceAtMost(1f)
+        val videoInset = if (mini && !inPiP) (thumbnailHeight + miniBottom + 8.dp - tabHeight)
+            .coerceAtLeast(0.dp) else 0.dp
+        val scrollUnderVideo = current == null || current is Page.Library || current is Page.Details ||
+            current is Page.CatalogItemPage || current is Page.Person || current == Page.Explore
         val scroll = remember(model.tab, current, wide, compact, threshold, accessibility) {
             object : NestedScrollConnection {
                 private var travel = 0f
@@ -282,7 +292,8 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                 Box(Modifier.weight(1f).padding(horizontal = if (current is Page.Details) 0.dp else inset)
                     .fillMaxWidth().nestedScroll(scroll)) {
                     saved.SaveableStateProvider(if (current == null) model.tab.name else nav.size) {
-                        CompositionLocalProvider(LocalMediaActions provides cardActions) {
+                        CompositionLocalProvider(LocalMediaActions provides cardActions,
+                            LocalVideoInset provides if (scrollUnderVideo) videoInset else 0.dp) {
                             when (current) {
                                 Page.Discover -> {
                                     val rows = state.hubs.filterNot { it.homeShelf }
@@ -338,16 +349,11 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                             )) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                     }
                 }
-                if (mini && !inPiP) {
-                    Spacer(Modifier.height((thumbnailHeight + miniBottom + 8.dp - tabHeight).coerceAtLeast(0.dp)))
-                }
+                if (!scrollUnderVideo) Spacer(Modifier.height(videoInset))
                 MiniPlayer(model.music) { if (current != Page.Music) open(Page.Music) }
                 if (showTabs) {
-                    val fullWidth = minOf(maxWidth - 24.dp, if (compact) 480.dp else 400.dp)
-                    val start = lerp(12.dp, (maxWidth - fullWidth) / 2, barFraction)
-                    val width = lerp(56.dp, fullWidth, barFraction)
                     PhoneTabs(model.tab, compact, barFraction < 1f, { collapsed = false }, select,
-                        Modifier.padding(start = start).width(width).height(tabHeight))
+                        Modifier.padding(start = tabStart).width(tabWidth).height(tabHeight))
                 }
             }
         }
@@ -427,6 +433,7 @@ private fun Catalog(state: LibraryState, settings: AppSettings?, tab: Tab, refre
                     compact: Boolean, open: (Page) -> Unit) {
     if (tab == Tab.HOME && state.servers.isEmpty()) {
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center,
+            contentPadding = PaddingValues(bottom = LocalVideoInset.current),
             horizontalAlignment = Alignment.CenterHorizontally) {
             item {
                 Image(painterResource(R.drawable.cinlum_mark), null, Modifier.size(if (compact) 56.dp else 120.dp))
@@ -440,7 +447,8 @@ private fun Catalog(state: LibraryState, settings: AppSettings?, tab: Tab, refre
         }
         return
     }
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(18.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(18.dp),
+        contentPadding = PaddingValues(bottom = 20.dp + LocalVideoInset.current)) {
         if (state.unavailable.isNotEmpty()) item {
             Caption("Couldn't refresh " + state.unavailable.joinToString())
         }
