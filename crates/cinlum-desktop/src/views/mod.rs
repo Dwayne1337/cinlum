@@ -164,7 +164,9 @@ fn page_title(title: impl Into<SharedString>, p: Palette) -> gpui::Div {
 }
 
 pub fn content_drag_height(window: &gpui::Window) -> f32 {
-    if cfg!(target_os = "linux") && matches!(window.window_decorations(), gpui::Decorations::Server)
+    if cfg!(target_os = "windows")
+        || (cfg!(target_os = "linux")
+            && matches!(window.window_decorations(), gpui::Decorations::Server))
     {
         0.0
     } else {

@@ -139,6 +139,12 @@ impl DesktopWindows {
         let runtime = self.runtime.clone();
         let task = cx.open_window(
             WindowOptions {
+                #[cfg(target_os = "windows")]
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: Some("Cinlum".into()),
+                    appears_transparent: false,
+                    traffic_light_position: None,
+                }),
                 focus: activate,
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
