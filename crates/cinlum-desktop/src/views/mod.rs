@@ -212,8 +212,7 @@ fn caption_reserves_one_row_and_fullscreen_restores_the_viewport() {
 pub fn windows_titlebar(window: &gpui::Window, p: Palette, show_sidebar: bool) -> impl IntoElement {
     use gpui::WindowControlArea::{Close, Drag, Max, Min};
 
-    let light = p.is_light();
-    let (background, foreground, hover) = if light {
+    let (player_bg, foreground, hover) = if p.is_light() {
         (0xffffff, 0x000000, 0xe5e5e5)
     } else {
         (0x000000, 0xffffff, 0x292929)
@@ -229,23 +228,26 @@ pub fn windows_titlebar(window: &gpui::Window, p: Palette, show_sidebar: bool) -
         .h(px(WINDOWS_TITLEBAR_HEIGHT))
         .flex_none()
         .flex()
-        .bg(rgb(background))
+        .bg(if show_sidebar { p.bg } else { rgb(player_bg) })
         .text_color(rgb(foreground))
         .font_family("Segoe MDL2 Assets")
         .text_size(px(10.0))
-        .child(div().flex_1().h_full().window_control_area(Drag).when(
-            show_sidebar && !light,
-            |drag| {
-                drag.child(
-                    div()
-                        .w(px(crate::theme::SIDEBAR_WIDTH))
-                        .h_full()
-                        .bg(p.sidebar)
-                        .border_r_1()
-                        .border_color(p.border),
-                )
-            },
-        ))
+        .child(
+            div()
+                .flex_1()
+                .h_full()
+                .window_control_area(Drag)
+                .when(show_sidebar, |drag| {
+                    drag.child(
+                        div()
+                            .w(px(crate::theme::SIDEBAR_WIDTH))
+                            .h_full()
+                            .bg(p.sidebar)
+                            .border_r_1()
+                            .border_color(p.border),
+                    )
+                }),
+        )
         .children(
             [
                 ("window-minimize", Min, "\u{e921}", hover, foreground),
