@@ -29,6 +29,7 @@ struct LibraryView: View {
     #if os(iOS)
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var heightClass
     #endif
 
     private let alphabet = ["#"] + (65...90).map { String(UnicodeScalar($0)) }
@@ -75,7 +76,7 @@ struct LibraryView: View {
                         GeometryReader { proxy in
                             let available = max(1, proxy.size.width - 2 * CinlumLayout.inset)
                             let gap: CGFloat = 9
-                            let minimum: CGFloat = typeSize.isAccessibilitySize ? 158 : (available >= 560 ? 118 : 96)
+                            let minimum: CGFloat = typeSize.isAccessibilitySize ? 158 : (available >= 560 && !compactBar ? 118 : 96)
                             let columns = max(1, Int((available + gap) / (minimum + gap)))
                             let width = (available - gap * CGFloat(columns - 1)) / CGFloat(columns)
                             libraryGrid(columns: Array(repeating: GridItem(.flexible(), spacing: gap), count: columns), width: width)
@@ -246,8 +247,11 @@ struct LibraryView: View {
             .accessibilityAddTraits(active ? .isSelected : [])
     }
 
+    private var compactBar: Bool { heightClass == .compact && !typeSize.isAccessibilitySize }
+
     private var phoneFilterBar: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let layout = compactBar ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+        return layout {
             HStack(spacing: 8) {
                 if !folderStack.isEmpty {
                     Button("Parent folder", systemImage: "arrow.up.left") {
@@ -262,7 +266,9 @@ struct LibraryView: View {
                 shuffleButton.labelStyle(.iconOnly)
             }
             .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
-            .padding(.horizontal, CinlumLayout.inset)
+            .padding(.leading, CinlumLayout.inset)
+            .padding(.trailing, compactBar ? 0 : CinlumLayout.inset)
+            .frame(maxWidth: compactBar ? 240 : .infinity)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     if supportsFilters {
