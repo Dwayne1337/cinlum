@@ -5,20 +5,34 @@ struct MobileSpotlight: View {
     let details: (MediaItem) -> Void
     @State private var selection: String?
     @State private var wide = false
+    @State private var heights: [String: CGFloat] = [:]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         if let first = items.first {
             let current = items.first { $0.scopedID == selection } ?? first
             VStack(spacing: 0) {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 0) {
+                    HStack(alignment: .top, spacing: 0) {
                         ForEach(items, id: \.scopedID) { item in
                             SpotlightPage(item: item, wide: wide) { details(item) }
                                 .containerRelativeFrame(.horizontal)
+                                // Measure independently of the visible page. A wide image
+                                // should not inherit the height of a square neighbor.
+                                .fixedSize(horizontal: false, vertical: true)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                                    heights[item.scopedID] = $0
+                                }
                                 .id(item.scopedID)
                         }
                     }
                     .scrollTargetLayout()
+                }
+                .frame(height: heights[current.scopedID], alignment: .top)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: current.scopedID)
+                .onChange(of: items.map(\.scopedID)) { _, keys in
+                    heights = heights.filter { keys.contains($0.key) }
+                    if let selection, !keys.contains(selection) { self.selection = keys.first }
                 }
                 .scrollTargetBehavior(.paging)
                 .scrollPosition(id: $selection)
@@ -60,7 +74,8 @@ private struct SpotlightPage: View {
     }
 
     private var facts: String {
-        let kind = item.episodeContext ?? (item.mediaType == .show ? "TV Show" : "Movie")
+        let kind = item.mediaType == .episode ? (item.episodeContext ?? "Episode")
+            : (item.mediaType == .show ? "TV Show" : "Movie")
         return [kind, item.contentRating, item.year.map(String.init)].compactMap { $0 }
             .filter { !$0.isEmpty }.joined(separator: "  ·  ")
     }
