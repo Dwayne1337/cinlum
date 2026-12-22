@@ -16,10 +16,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
-import coil.compose.AsyncImage
+import coil3.compose.AsyncImage
 
 @Composable
-private fun CatalogShelf(title: String, rows: List<CatalogItem>, open: (Page) -> Unit) {
+internal fun CatalogShelf(title: String, rows: List<CatalogItem>, open: (Page) -> Unit) {
     if (rows.isEmpty()) return
     Section(title)
     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -35,6 +35,50 @@ private fun CatalogShelf(title: String, rows: List<CatalogItem>, open: (Page) ->
 }
 
 @Composable
+fun Watchlist(model: LibraryModel, open: (Page) -> Unit) {
+    if (model.library?.servers.orEmpty().none { it.serverType == ServerType.PLEX }) {
+        Entry("Connect Plex", "Sign in to see your watchlist") { open(Page.Connect()) }
+        return
+    }
+    var refresh by remember { mutableIntStateOf(0) }
+    var filter by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<MediaType?>(null) }
+    key(refresh) {
+        Load({ model.engine.getExploreResult() }) { result ->
+            val titles = result.rows.firstOrNull { it.id == "plex-watchlist" }?.items.orEmpty()
+            if ("plex-watchlist" in result.failedRowIds) {
+                Failure("Plex watchlist unavailable.") { refresh++ }
+                return@Load
+            }
+            val visible = titles.filter { filter == null || it.mediaType == filter }
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(bottom = LocalVideoInset.current)) {
+                item {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Caption("${visible.size} of ${titles.size} saved · Plex")
+                        Spacer(Modifier.weight(1f))
+                        TextButton({ refresh++ }) { Text("Refresh") }
+                    }
+                    if (titles.isNotEmpty()) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for ((label, type) in listOf("All" to null, "Movies" to MediaType.MOVIE, "Shows" to MediaType.SHOW)) {
+                                FilterChip(selected = type == filter, onClick = { filter = type }, label = { Text(label) })
+                            }
+                        }
+                    }
+                }
+                if (titles.isEmpty()) item { Caption("Save a movie or series to see it here.") }
+                else if (visible.isEmpty()) item { Caption("No saved titles match this filter.") }
+                items(visible) { title ->
+                    Entry(title.title, listOfNotNull(title.year, title.seerrStatus).joinToString(" · ")) {
+                        open(Page.CatalogItemPage(title))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun Explore(model: LibraryModel, open: (Page) -> Unit) {
     var query by remember { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -43,7 +87,8 @@ fun Explore(model: LibraryModel, open: (Page) -> Unit) {
         }
         key(query.trim()) {
             if (query.isBlank()) Load({ model.engine.getExploreResult() }) { result ->
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp),
+                    contentPadding = PaddingValues(bottom = LocalVideoInset.current)) {
                     if (!result.configured) item { Caption("Connect Plex or configure a catalog in Services.") }
                     if (result.failedRowIds.isNotEmpty()) item { Caption("Some catalogs are unavailable.") }
                     if (result.configured && result.rows.all { it.items.isEmpty() }) item { Caption("No recommendations yet.") }
@@ -66,7 +111,8 @@ fun Explore(model: LibraryModel, open: (Page) -> Unit) {
 @Composable
 fun PersonPage(model: LibraryModel, page: Page.Person, open: (Page) -> Unit) {
     Load({ model.engine.getPersonDetail(page.server, page.person) }) { detail ->
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(bottom = LocalVideoInset.current)) {
             item { Caption(listOfNotNull(detail.birthday, detail.birthplace).joinToString(" · ")) }
             detail.biography?.let { item { Text(it) } }
             if (detail.libraryIncomplete) item { Caption("Some libraries could not be searched.") }
@@ -86,13 +132,13 @@ fun CatalogPage(model: LibraryModel, seed: CatalogItem, open: (Page) -> Unit) {
         var listed by remember { mutableStateOf(item.inWatchlist) }
         Column {
             val run = rememberAction()
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(bottom = LocalVideoInset.current)) {
                 item {
-                    AsyncImage(item.backdropUrl ?: item.posterUrl, null, Modifier.fillMaxWidth().aspectRatio(16f / 9)
-                        .clip(cardShape), contentScale = ContentScale.Crop)
+                    (item.backdropUrl ?: item.posterUrl)?.let { DetailArtwork(it) }
                     Caption(listOfNotNull(item.year, item.rating, item.seerrStatus).joinToString(" · "))
                     Text(detail.genres.joinToString())
-                    item.summary?.let { Text(it) }
+                    item.summary?.let { Synopsis(it) }
                     if (detail.metadataError != null) Caption("Some details could not be loaded.")
                 }
                 item { Shelf("In your libraries", detail.localItems, open) }

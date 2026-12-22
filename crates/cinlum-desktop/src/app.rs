@@ -2432,7 +2432,13 @@ impl CinlumApp {
             if action != StallAction::Wait {
                 if action == StallAction::Reconnect
                     && v.error.is_none()
-                    && Self::reopen_video(v, &self.settings, true).is_ok()
+                    && Self::reopen_video(
+                        v,
+                        &self.settings,
+                        true,
+                        self.mini_player.is_some() || self.pip_window.is_some(),
+                    )
+                    .is_ok()
                 {
                     if v.room_media.is_none()
                         && let Some(replacement) = &v.player
@@ -5626,6 +5632,7 @@ impl CinlumApp {
         v: &mut ActiveVideoState,
         settings: &AppSettings,
         fresh: bool,
+        thumbnail: bool,
     ) -> anyhow::Result<()> {
         let old = v.player.as_ref().expect("reopening an active player");
         let mut session = v.session.clone();
@@ -5664,15 +5671,7 @@ impl CinlumApp {
 
         player.set_double("sub-pos", v.subtitle_position as f64);
         player.set_string("audio-device", &v.audio_device);
-        player.set_stretch(v.fit_mode == crate::state::VideoFit::Stretch);
-        player.set_double(
-            "panscan",
-            if v.fit_mode == crate::state::VideoFit::Fill {
-                1.0
-            } else {
-                0.0
-            },
-        );
+        player.set_video_fit(v.fit_mode, thumbnail);
         v.player = Some(player);
         v.reopening = true;
         v.stall.waiting = None;
@@ -5691,7 +5690,12 @@ impl CinlumApp {
         {
             // The handle was reused. Reopen the previous session at its last
             // confirmed position without changing the displayed item or quality.
-            if let Err(error) = Self::reopen_video(v, &self.settings, false) {
+            if let Err(error) = Self::reopen_video(
+                v,
+                &self.settings,
+                false,
+                self.mini_player.is_some() || self.pip_window.is_some(),
+            ) {
                 v.player = None;
                 v.reopening = false;
                 self.engine.clear_discord_presence();
@@ -9603,19 +9607,18 @@ impl Render for CinlumApp {
             if let Some(v) = &self.active_video
                 && let Some(surface) = &mut self.video_surface
             {
-                let (corner_radius, background) = if mini_video {
-                    (10.0, p.bg)
-                } else {
-                    (0.0, gpui::rgb(0x000000))
-                };
                 surface.sync_layout(
                     crate::mpv_surface::VideoLayoutParams {
-                        fit: v.fit_mode,
-                        zoom: v.zoom,
+                        fit: if mini_video {
+                            crate::state::VideoFit::Fit
+                        } else {
+                            v.fit_mode
+                        },
+                        zoom: if mini_video { 1.0 } else { v.zoom },
                         video_aspect: v.video_aspect,
-                        corner_radius,
+                        corner_radius: if mini_video { 10.0 } else { 0.0 },
                     },
-                    background,
+                    gpui::rgb(0),
                     cx,
                 );
             }

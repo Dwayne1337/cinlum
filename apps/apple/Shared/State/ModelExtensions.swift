@@ -15,6 +15,24 @@ struct DetailEntry: Identifiable {
     var id: ID { ID(position: position, server: item.serverId, item: item.id) }
 }
 
+extension Array where Element == Hub {
+    // Use one title per visible shelf first, then fill any remaining slots in shelf order.
+    var spotlightItems: [MediaItem] {
+        let rows = map { hub in
+            hub.items.filter { $0.mediaType == .movie || $0.mediaType == .show || $0.mediaType == .episode }
+        }
+        var seen = Set<String>()
+        var result: [MediaItem] = []
+        for row in [rows.compactMap(\.first)] + rows {
+            for item in row where seen.insert(item.scopedID).inserted {
+                result.append(item)
+                if result.count == 5 { return result }
+            }
+        }
+        return result
+    }
+}
+
 extension Array where Element == MediaItem {
     mutating func updateWatched(_ updated: MediaItem) {
         for index in indices where self[index].serverId == updated.serverId && self[index].id == updated.id {
@@ -24,11 +42,10 @@ extension Array where Element == MediaItem {
 }
 
 extension SearchResults {
-    // People rows show only a name. Use Swift's canonical String equality
-    // for both deduplication and the SwiftUI row identity.
-    var personNames: [String] {
+    // A name can recur across servers. Keep the first credit for the detail lookup.
+    var uniquePeople: [PersonCredit] {
         var seen = Set<String>()
-        return people.compactMap { seen.insert($0.name).inserted ? $0.name : nil }
+        return people.filter { seen.insert($0.name).inserted }
     }
 
     mutating func updateWatched(_ updated: MediaItem) {
@@ -36,6 +53,22 @@ extension SearchResults {
         shows.updateWatched(updated)
         episodes.updateWatched(updated)
         music.updateWatched(updated)
+    }
+}
+
+extension ExploreResult {
+    var suggestionRows: [CatalogRow] {
+        rows.filter { $0.id != "plex-watchlist" && !$0.items.isEmpty }
+    }
+
+    var suggestionsFailed: Bool {
+        failedRowIds.contains { $0 != "plex-watchlist" }
+    }
+
+    // Successful empty feeds omit their row. A failed lookup has unknown membership.
+    func isSavedOnPlex(_ key: String) -> Bool? {
+        guard !failedRowIds.contains("plex-watchlist") else { return nil }
+        return rows.first { $0.id == "plex-watchlist" }?.items.contains { $0.id == key } ?? false
     }
 }
 
@@ -332,4 +365,16 @@ struct RecordingSchedule {
         }
         if unavailable { staleServers = Set(recordings.map(\.serverId)) }
     }
+}
+
+// Traverse once. A lazy collection may re-evaluate a filtering predicate
+// while computing its indices, so a stateful filter cannot safely use prefix.
+func uniqueSearchSuggestions(from items: some Sequence<MediaItem>) -> [MediaItem] {
+    var seen = Set<String>()
+    var result = [MediaItem]()
+    for item in items where seen.insert(item.scopedID).inserted {
+        result.append(item)
+        if result.count == 24 { break }
+    }
+    return result
 }

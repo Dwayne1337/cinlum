@@ -13,7 +13,7 @@ import re
 import shutil
 import subprocess
 
-REVISION = "946fcce07b6dcd0331c8cc609192aeff5e1924f8"  # FFmpeg n9.0.2
+REVISION = "74e4393595cf2b5857f0da925c4e0dd74ea306e5"  # FFmpeg n9.1
 ROOT = Path(os.environ["DERIVED_FILE_DIR"]) / "CinlumCodecs"
 PRODUCTS = Path(os.environ["BUILT_PRODUCTS_DIR"])
 SOURCE = ROOT / REVISION
@@ -47,8 +47,14 @@ def registry(arch, library, table, kind):
                     "".join(f"    &{name},\n" for name in names) + "    NULL };\n")
 
 
+def build_directory(arch):
+    # configure creates a persistent src symlink and generated headers.
+    # An incremental Xcode build must never mix two FFmpeg checkouts.
+    return ROOT / f"{REVISION}-{arch}"
+
+
 def build(arch):
-    folder = ROOT / arch
+    folder = build_directory(arch)
     folder.mkdir(exist_ok=True)
     os.chdir(folder)
     target = arch + "-apple-ios" + os.environ["IPHONEOS_DEPLOYMENT_TARGET"]
@@ -113,7 +119,7 @@ def main():
         print("Reused verified supplemental codec outputs")
         return
     if not SOURCE.exists():
-        subprocess.check_call(["git", "clone", "--depth", "1", "--branch", "n9.0.2",
+        subprocess.check_call(["git", "clone", "--depth", "1", "--branch", "n9.1",
                                "https://github.com/FFmpeg/FFmpeg.git", SOURCE])
     if output("git", "-C", SOURCE, "rev-parse", "HEAD") != REVISION:
         raise RuntimeError("Unexpected FFmpeg revision")
@@ -121,7 +127,7 @@ def main():
     for arch in arches:
         build(arch)
     for artifact in OBJECTS + ARCHIVES:
-        subprocess.check_call(["xcrun", "lipo", "-create", *[ROOT / a / artifact for a in arches],
+        subprocess.check_call(["xcrun", "lipo", "-create", *[build_directory(a) / artifact for a in arches],
                                "-output", ROOT / Path(artifact).name])
 
     if cache:

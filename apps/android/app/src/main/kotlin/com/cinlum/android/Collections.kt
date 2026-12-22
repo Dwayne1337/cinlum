@@ -2,6 +2,7 @@ package com.cinlum.android
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -27,14 +28,12 @@ internal val shortcuts = listOf(
     Shortcut("watchTogether", Page.Party, "Create or join a room")
 )
 
-@Composable
-fun More(settings: AppSettings?, open: (Page) -> Unit) {
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        items(shortcuts.filterNot { it.id in settings?.hiddenSidebarItems.orEmpty() }) { shortcut ->
-            Entry(shortcut.page.title, shortcut.caption) { open(shortcut.page) }
-        }
-        item { Entry("Services", "Catalogs, remote and playback preferences") { open(Page.Services) } }
+internal fun LazyListScope.libraryShortcuts(settings: AppSettings?, open: (Page) -> Unit) {
+    item { Section("Media & Social") }
+    items(shortcuts.filterNot { it.id in settings?.hiddenSidebarItems.orEmpty() }) { shortcut ->
+        Entry(shortcut.page.title, shortcut.caption) { open(shortcut.page) }
     }
+    item { Entry("Services", "Catalogs, remote and playback preferences") { open(Page.Services) } }
 }
 
 @Composable
@@ -73,7 +72,7 @@ internal fun LibraryState.playable(serverId: String, id: String, title: String, 
     val server = servers.find { it.id == serverId }
     return MediaItem(null, id, serverId, server?.name ?: "Offline", server?.serverType ?: ServerType.PLEX,
         type, title, null, null, null, null, null, null, null, null, duration, 0, false, false,
-        null, null, null, null, null, null, null, null, null, null, null, null, null, emptyList(),
+        null, null, null, null, null, null, null, null, null, null, null, null, null, null, emptyList(),
         MediaBadges(null, false, false, null, null, false), ExternalIds(null, null, null, null), null, emptyList())
 }
 

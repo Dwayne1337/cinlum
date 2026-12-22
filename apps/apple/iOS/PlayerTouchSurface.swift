@@ -24,8 +24,7 @@ struct PlayerTouchSurface: View {
 
     private func pinch(_ magnification: Double, in size: CGSize, finishing: Bool) {
         guard !player.audioOnly, magnification.isFinite else { return }
-        let phone = UIDevice.current.userInterfaceIdiom == .phone
-        let aspect = phone && player.videoFit != .stretch ? videoAspect : nil
+        let aspect = player.videoFit != .stretch ? videoAspect : nil
         let zoom = PhoneZoom(viewport: size, videoAspect: aspect)
         let current = player.videoZoom * (player.videoFit == .fill ? zoom.fill : 1)
         if initialZoom == nil {
@@ -33,9 +32,9 @@ struct PlayerTouchSurface: View {
             touching(true)
         }
         let proposed = (initialZoom ?? current) * magnification
-        guard phone, player.videoFit != .stretch, player.videoFit != .fill || aspect != nil else {
+        guard player.videoFit != .stretch, player.videoFit != .fill || aspect != nil else {
             player.setZoom(proposed, notify: false)
-            if phone { zoomLabel = zoom.label(player.videoZoom) }
+            zoomLabel = zoom.label(player.videoZoom)
             return
         }
         let target = zoom.target(proposed, current: current, finishing: finishing)

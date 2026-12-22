@@ -1,13 +1,13 @@
 name: Cinlum
 options:
   bundleIdPrefix: com.cinlum
-  xcodeVersion: "16.0"
+  xcodeVersion: "27.2"
   generateEmptyDirectories: false
 
 packages:
   MPVKit:
     url: https://github.com/mpvkit/MPVKit.git
-    revision: 98c3453e252922e3136422da3fbb2e341ed9edc8
+    revision: a92e5605ec66108cb9d11ec8e5d9165feba0b255
 
 targets:
   Cinlum-iOS:
@@ -154,7 +154,7 @@ targets:
     type: bundle.ui-testing
     platform: iOS
     deploymentTarget: "17.0"
-    sources: [iOSUITests, iOS/MobileVideoSurface.swift, iOS/PhoneZoom.swift]
+    sources: [iOSUITests, iOS/MobileVideoSurface.swift, iOS/PhoneZoom.swift, iOS/MiniPlayerLayout.swift]
     dependencies:
       - target: Cinlum-iOS
     settings:

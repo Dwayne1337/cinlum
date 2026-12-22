@@ -12,6 +12,70 @@ struct SearchView: View {
     @State private var submittedQuery = ""
     @State private var selectedItem: MediaItem?
 
+    init(initialQuery: String = "") {
+        _query = State(initialValue: initialQuery)
+    }
+
+    private var suggestions: some View {
+        let hubs = appState.discoveryHubs.filter { !$0.items.isEmpty }
+        let fallback = hubs.isEmpty ? uniqueSearchSuggestions(from: appState.visibleHomeHubs.lazy.flatMap(\.items)) : []
+        let catalogs = appState.exploreResult?.suggestionRows ?? []
+        let failed = appState.exploreResult?.suggestionsFailed ?? appState.exploreFailed
+        let loading = appState.isLoadingExplore || appState.isLoadingDiscover
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 22) {
+                HStack {
+                    Text("Suggested for you").cinlumText(.section)
+                    Spacer()
+                    Button {
+                        Task { await refreshSuggestions() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise").frame(minWidth: 44, minHeight: 44)
+                    }
+                    .accessibilityLabel("Refresh suggestions")
+                    .disabled(loading)
+                }
+                .padding(.horizontal, CinlumLayout.inset)
+                ForEach(hubs, id: \.id) { hub in
+                    sectionRow(hub.title, items: hub.items, style: .poster)
+                }
+                if !fallback.isEmpty {
+                    sectionRow("From your libraries", items: fallback, style: .poster)
+                }
+                ForEach(catalogs, id: \.id) { row in
+                    CatalogMatches(title: row.title, items: row.items)
+                }
+                if loading {
+                    ProgressView("Loading suggestions…").frame(maxWidth: .infinity)
+                }
+                if failed || !appState.serverErrors.isEmpty {
+                    Text("Some suggestions could not be loaded. Try Refresh.")
+                        .foregroundStyle(.secondary).padding(.horizontal, CinlumLayout.inset)
+                } else if !loading && hubs.isEmpty && fallback.isEmpty && catalogs.isEmpty {
+                    if appState.servers.isEmpty {
+                        Button("Connect a media server") { appState.showAddServerSheet = true }
+                            .padding(.horizontal, CinlumLayout.inset)
+                    } else {
+                        Text("No suggestions available.").foregroundStyle(.secondary)
+                            .padding(.horizontal, CinlumLayout.inset)
+                    }
+                }
+            }
+            .padding(.bottom, 40)
+        }
+        .task(id: appState.seerrNeedsSave ? nil : appState.seerrRevision) {
+            guard appState.exploreResult == nil, !appState.seerrNeedsSave else { return }
+            await appState.refreshExplore()
+        }
+        .refreshable { await refreshSuggestions() }
+    }
+
+    private func refreshSuggestions() async {
+        async let home: Void = appState.refreshAll()
+        if !appState.seerrNeedsSave { await appState.refreshExplore() }
+        await home
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             CinlumSearchBar(
@@ -54,36 +118,31 @@ struct SearchView: View {
                         if !res.episodes.isEmpty { sectionRow("Episodes", items: res.episodes, style: .landscape) }
                         if !res.music.isEmpty { sectionRow("Music", items: res.music, style: .square) }
                         if !res.people.isEmpty {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text("People").cinlumText(.section).padding(.horizontal, CinlumLayout.inset)
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    LazyHStack(spacing: CinlumLayout.tv(16, 36)) {
-                                        ForEach(res.personNames, id: \.self) { name in
-                                            VStack {
-                                                Circle().fill(.quaternary)
-                                                    .frame(width: CinlumLayout.tv(64, 132), height: CinlumLayout.tv(64, 132))
-                                                    .overlay(Image(systemName: "person.fill").foregroundStyle(.secondary))
-                                                Text(name).font(.caption.bold()).lineLimit(1)
-                                            }
-                                            .frame(width: CinlumLayout.tv(82, 190))
-                                        }
-                                    }
-                                    .padding(.horizontal, CinlumLayout.inset)
-                                }
-                            }
+                            PeopleRow(title: "People", credits: res.uniquePeople, server: nil)
                         }
                     }
                     .padding(.bottom, 40)
                 }
             } else {
-                ContentUnavailableView("Cross-Server Search", systemImage: "magnifyingglass", description: Text("Search every connected Plex, Jellyfin, and Emby server at once."))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                suggestions
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(CinlumTheme.background(for: appState.settings.themeMode))
         .onDisappear { cancelPendingSearch() }
-        .onChange(of: query) { _, value in if value.isEmpty { clearSearch() } }
+        .onAppear {
+            if results == nil && !query.isEmpty { performSearch(query) }
+        }
+        .onChange(of: query) { _, value in
+            clearSearch()
+            let term = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard term.count >= 2 else { return }
+            searchTask = Task {
+                do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                guard !Task.isCancelled else { return }
+                performSearch(term)
+            }
+        }
         .navigationDestination(item: $selectedItem) { item in
             MediaDetailView(serverId: item.serverId, itemId: item.id, previewItem: item)
         }

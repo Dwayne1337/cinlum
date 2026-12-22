@@ -102,7 +102,9 @@ fn axis_scroll_area(
     p: Palette,
     cx: &mut Context<CinlumApp>,
 ) -> AnyElement {
+    let scrollbar = velorra::vertical_scrollbar(format!("{id}-bar"), scroll, state, p, cx);
     div()
+        .relative()
         .flex_1()
         .min_h(px(0.))
         .w_full()
@@ -119,13 +121,19 @@ fn axis_scroll_area(
                 .track_scroll(scroll)
                 .child(div().w_full().flex_none().child(content)),
         )
-        .child(velorra::vertical_scrollbar(
-            format!("{id}-bar"),
-            scroll,
-            state,
-            p,
-            cx,
-        ))
+        // The detail artwork reaches the window edge. The row insets leave
+        // room to drag the thumb without covering text or actions.
+        .child(if id == "detail-scroll" {
+            div()
+                .absolute()
+                .top_0()
+                .right_0()
+                .h_full()
+                .child(scrollbar)
+                .into_any_element()
+        } else {
+            scrollbar
+        })
         .into_any_element()
 }
 

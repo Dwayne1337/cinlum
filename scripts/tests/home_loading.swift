@@ -202,6 +202,13 @@ struct HomeLoadingCheck {
         precondition(fallback.movies[0].serverId == grouped.serverId && fallback.movies[0].alternateCopies.isEmpty)
         let hd = try await engine.getMediaDetail(serverId: "test-server", itemId: "1")
         ViewFixtures.checkDetails(hd)
+        let series = try await engine.getSeriesOverview(serverId: "test-server", itemId: "series")
+        precondition(series.item.title == "Dexter" && series.children.map(\.id) == ["season"])
+        precondition(series.children.first?.indexNumber == 6)
+        do {
+            _ = try await engine.getMediaDetail(serverId: "test-server", itemId: "series")
+            fatalError("The test server should reject the optional related hubs")
+        } catch CinlumError.Network { }
         for preview in [search.movies[0], hd.item] {
             let alternates = await PlaybackVersion.otherCopies(of: hd.item, preview: preview, engine: engine)
             precondition(alternates.failed.isEmpty)
@@ -238,12 +245,15 @@ struct HomeLoadingCheck {
         precondition(Set(state.orderedHomeHubs.map(\.id)).isDisjoint(with: recommendations))
         precondition(state.discoveryFeaturedItem?.title == "Recommended Film")
         precondition(state.homeFeaturedItem?.title == "First Blood")
+        let visible = state.visibleHomeHubs
+        precondition((visible + visible).spotlightItems.map(\.title) == ["First Blood", "Example"])
         let originalOrder = state.orderedHomeHubs.map(\.id)
         state.moveHomeSection(originalOrder[0], by: 1)
         precondition(state.orderedHomeHubs.map(\.id) == originalOrder.reversed())
         state.setHomeSectionVisible(originalOrder[0], visible: false)
         state.setHomeSectionVisible("featured", visible: false)
         precondition(state.visibleHomeHubs.count == 1 && !state.homeFeaturedVisible)
+        precondition(state.visibleHomeHubs.spotlightItems.map(\.title) == ["Example"])
         precondition(state.discoveryHubs.map(\.id) == recommendations, "Home layout must not change Discover")
         precondition(state.discoveryFeaturedItem?.title == "Recommended Film")
         let homeSettings = try engine.getSettings()

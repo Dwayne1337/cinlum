@@ -57,7 +57,7 @@
       "platform": "ios",
       "level": "compile",
       "toolchains": {
-        "xcode": "26",
+        "xcode": "27",
         "rust": "1.100.1",
         "targets": "aarch64-apple-ios",
         "xcodegen": "2.49.0"
@@ -70,7 +70,7 @@
       "platform": "tvos",
       "level": "compile",
       "toolchains": {
-        "xcode": "26",
+        "xcode": "27",
         "rust": "1.100.1",
         "targets": "aarch64-apple-tvos",
         "xcodegen": "2.49.0"
@@ -90,7 +90,22 @@
         "android": "platforms;android-37.1,build-tools;36.0.0,ndk;28.2.13676358"
       },
       "cwd": "apps/android",
-      "command": "bash gradlew --no-daemon -PcinlumAbis=x86_64 :app:assembleDebug"
+      "command": "bash gradlew --no-daemon -PcinlumAbis=x86_64 :app:assembleDebug :app:testDebugUnitTest && cp app/build/outputs/apk/debug/*.apk \"$JOB_OUT/\""
+    },
+    {
+      "name": "check-android",
+      "platform": "android",
+      "level": "compile",
+      "toolchains": {
+        "rust": "1.100.1",
+        "jdk": "17",
+        "gradle": "9.9.4",
+        "targets": "aarch64-linux-android,x86_64-linux-android",
+        "android": "platforms;android-37.1,build-tools;36.0.0,ndk;28.2.13676358"
+      },
+      "cwd": "apps/android",
+      "command": "bash gradlew --no-daemon -PcinlumAbis=x86_64 :app:assembleDebug :app:testDebugUnitTest :app:assembleDebugAndroidTest :app:lintDebug && cd ../.. && python3 scripts/android-credits.py --check",
+      "setup": "chmod +x gradlew"
     },
     {
       "name": "site",

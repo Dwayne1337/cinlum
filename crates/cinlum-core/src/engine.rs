@@ -1027,6 +1027,28 @@ impl CinlumEngine {
         Ok(items)
     }
 
+    /// Open a series or season without waiting for optional recommendations.
+    pub async fn get_series_overview(
+        &self,
+        server_id: String,
+        item_id: String,
+    ) -> Result<MediaDetail> {
+        let profile = self.profile_context()?;
+        let server = self
+            .storage
+            .get_server_for_profile(&server_id, &profile.id)?;
+        // The metadata request verifies the route itself. A separate reachability
+        // check here would fail before the bounded retry could run.
+        let detail = match server.server_type {
+            ServerType::Plex => self.plex.series_overview(&server, &item_id).await?,
+            ServerType::Jellyfin | ServerType::Emby => {
+                self.jellyfin.get_detail(&server, &item_id).await?
+            }
+        };
+        self.require_profile_context(&self.profile_session.lock().unwrap(), &profile)?;
+        Ok(detail)
+    }
+
     pub async fn get_media_detail(
         &self,
         server_id: String,

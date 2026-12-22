@@ -163,7 +163,7 @@ fun CustomizeHome(model: LibraryModel, state: LibraryState) {
                 }
             }
         }
-        item { Section("More shortcuts") }
+        item { Section("Library shortcuts") }
         items(shortcuts) { shortcut ->
             val hidden = shortcut.id in settings.hiddenSidebarItems
             Row(verticalAlignment = Alignment.CenterVertically) {

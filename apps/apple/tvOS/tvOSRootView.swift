@@ -19,19 +19,24 @@ struct tvOSRootView: View {
                 NavigationStack {
                     DiscoverView()
                 }
-                .tabItem { Label("Discover", systemImage: "sparkles.tv") }
+                .tabItem { Label("Servers", systemImage: "sparkles.tv") }
                 .tag(SidebarDestination.discover)
             }
             NavigationStack {
                 tvOSLibrariesView()
             }
             .tabItem { Label("Libraries", systemImage: "rectangle.stack.fill") }
-            .tag(SidebarDestination.playlists)
+            .tag(SidebarDestination.libraries)
+            if appState.sidebarVisible("watchlist") {
+                NavigationStack { WatchlistView() }
+                    .tabItem { Label("Watchlist", systemImage: "bookmark") }
+                    .tag(SidebarDestination.watchlist)
+            }
             if appState.sidebarVisible("explore") {
                 NavigationStack {
                     ExploreView()
                 }
-                .tabItem { Label("Explore", systemImage: "safari") }
+                .tabItem { Label("Catalogs", systemImage: "safari") }
                 .tag(SidebarDestination.explore)
             }
             if appState.sidebarVisible("search") {
@@ -98,6 +103,14 @@ private struct tvOSLibrariesView: View {
 
     var body: some View {
         ScrollView {
+            if appState.sidebarVisible("playlists") {
+                NavigationLink {
+                    PlaylistsView()
+                } label: {
+                    Label("Playlists", systemImage: "music.note.list")
+                }
+                .padding(.vertical, 24)
+            }
             if appState.libraries.isEmpty {
                 VStack(spacing: 24) {
                     Image(systemName: "server.rack")

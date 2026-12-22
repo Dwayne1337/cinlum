@@ -3,6 +3,7 @@ use gpui::{
     AnyElement, Context, ImageSource, ObjectFit, SharedString, div, img, linear_color_stop,
     linear_gradient, prelude::*, px, rgb, rgba,
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::app::CinlumApp;
 use crate::theme::{Palette, format_runtime_short, media_subtitle_line};
@@ -10,6 +11,20 @@ use crate::views::{
     ActionControl, badge_pill, horizontal_media_row, icon_svg, primary_icon_button,
     secondary_icon_button,
 };
+
+fn banner_height(width: f32, viewport_height: f32) -> f32 {
+    (width * 9.0 / 16.0)
+        .min(viewport_height * 0.64)
+        .clamp(320.0, 560.0)
+}
+
+#[test]
+fn backdrop_is_bounded_even_in_a_wide_or_short_window() {
+    assert_eq!(banner_height(1740.0, 1100.0), 560.0);
+    assert_eq!(banner_height(1200.0, 700.0), 448.0);
+    assert_eq!(banner_height(800.0, 1000.0), 450.0);
+    assert_eq!(banner_height(520.0, 500.0), 320.0);
+}
 
 pub fn render_detail(
     this: &CinlumApp,
@@ -105,15 +120,24 @@ fn render_detail_view(
     let download_target = target.clone().filter(|(item, _)| dv.can_download(item));
     let target = target.filter(|(item, _)| hero_can_play(item.media_type));
     let runtime = format_runtime_short(item.duration_ms);
-    let sub = media_subtitle_line(item);
+    let parents = episode_parents(item);
+    let sub = if parents.is_empty() {
+        media_subtitle_line(item)
+    } else {
+        item.year.map(|year| year.to_string()).unwrap_or_default()
+    };
     // Measure wrapped text at its final width before the hero computes its height.
     // A percentage width with a max-width can otherwise reserve fewer lines than it paints.
-    let text_width = (f32::from(window.viewport_size().width)
-        - crate::theme::SIDEBAR_WIDTH
-        - 56.0
-        - 184.0
-        - 26.0)
-        .clamp(0.0, 740.0);
+    let width = (f32::from(window.viewport_size().width) - crate::theme::SIDEBAR_WIDTH).max(0.0);
+    let poster_width = (width * 0.19).clamp(128.0, 184.0);
+    let info_width = (width - 56.0 - poster_width - 26.0).clamp(0.0, 920.0);
+    // Reserve the same space before and after the image decodes. Expanding
+    // the synopsis grows the page below the fade without moving the poster.
+    let art_height = if item.art_url.is_some() {
+        banner_height(width, window.viewport_size().height.into())
+    } else {
+        200.0
+    };
 
     let mut actions = div()
         .w_full()
@@ -196,65 +220,83 @@ fn render_detail_view(
 
     let mut page = div().w_full().flex().flex_col().gap(px(24.0)).pb(px(40.0));
 
-    // Hero backdrop with cinematic gradient
+    // Keep faces in the upper part of wide crops and fade behind the text.
+    let artwork = div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .h(px(art_height))
+        .overflow_hidden()
+        .bg(p.elevated)
+        .when_some(backdrop, |art, image| {
+            let size = image.size(0);
+            let scaled = width * size.height.0 as f32 / size.width.0.max(1) as f32;
+            let crop = (scaled - art_height).max(0.0);
+            art.child(
+                img(ImageSource::Render(image))
+                    .absolute()
+                    .top(px(-crop * 0.25))
+                    .w_full()
+                    .h(px(art_height + crop))
+                    .object_fit(ObjectFit::Cover),
+            )
+        })
+        .child(div().absolute().inset_0().bg(linear_gradient(
+            90.0,
+            linear_color_stop(rgba(0x000000A8), 0.0),
+            linear_color_stop(rgba(0x0000000A), 0.85),
+        )))
+        .child(div().absolute().inset_0().bg(linear_gradient(
+            0.0,
+            linear_color_stop(rgba(0x000000FF), 0.0),
+            linear_color_stop(rgba(0x00000000), 0.68),
+        )));
+
     page = page.child(
         div()
             .relative()
             .flex_none()
             .w_full()
-            .min_h(px(380.0))
             .overflow_hidden()
-            .bg(p.surface)
-            .child(match backdrop {
-                Some(render_img) => img(ImageSource::Render(render_img))
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .object_fit(ObjectFit::Cover)
-                    .into_any_element(),
-                None => div().absolute().inset_0().bg(p.elevated).into_any_element(),
-            })
-            .child(div().absolute().inset_0().bg(linear_gradient(
-                90.0,
-                linear_color_stop(rgba(0x0B0D13F2), 0.0),
-                linear_color_stop(rgba(0x0B0D1370), 1.0),
-            )))
-            .child(div().absolute().inset_0().bg(linear_gradient(
-                0.0,
-                linear_color_stop(rgba(0x0B0D13FF), 0.0),
-                linear_color_stop(rgba(0x0B0D1300), 0.6),
-            )))
+            .bg(rgb(0x000000))
+            .child(artwork)
             .child(
                 div()
                     .relative()
                     .w_full()
-                    .p(px(28.0))
+                    .px(px(28.0))
                     .pt(px(top))
+                    .pb(px(20.0))
                     .flex()
                     .flex_col()
-                    .gap(px(20.0))
                     .child(
-                        div().flex().items_center().justify_between().child(
-                            div()
-                                .id("detail-back")
-                                .h(px(34.0))
-                                .px(px(12.0))
-                                .rounded_full()
-                                .bg(rgba(0xFFFFFF18))
-                                .hover(|s| s.bg(rgba(0xFFFFFF2A)))
-                                .border_1()
-                                .border_color(rgba(0xFFFFFF1C))
-                                .flex()
-                                .items_center()
-                                .gap(px(5.0))
-                                .text_size(px(13.0))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(rgb(0xFFFFFF))
-                                .cursor_pointer()
-                                .child(icon_svg("icons/chevron-left.svg", 15.0, rgb(0xFFFFFF)))
-                                .child("Back")
-                                .on_click(cx.listener(|app, _, _, cx| app.navigate_back(cx))),
-                        ),
+                        div()
+                            .h(px(art_height * 0.5 - top))
+                            .flex_none()
+                            .flex()
+                            .items_start()
+                            .child(
+                                div()
+                                    .id("detail-back")
+                                    .h(px(34.0))
+                                    .px(px(12.0))
+                                    .rounded_full()
+                                    .bg(rgba(0xFFFFFF18))
+                                    .hover(|s| s.bg(rgba(0xFFFFFF2A)))
+                                    .border_1()
+                                    .border_color(rgba(0xFFFFFF1C))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .text_size(px(13.0))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(rgb(0xFFFFFF))
+                                    .cursor_pointer()
+                                    .child(icon_svg("icons/chevron-left.svg", 15.0, rgb(0xFFFFFF)))
+                                    .child("Back")
+                                    .on_click(cx.listener(|app, _, _, cx| app.navigate_back(cx))),
+                            ),
                     )
                     .child(
                         div()
@@ -265,8 +307,8 @@ fn render_detail_view(
                             .items_start()
                             .child(
                                 div()
-                                    .w(px(184.0))
-                                    .h(px(276.0))
+                                    .w(px(poster_width))
+                                    .h(px(poster_width * 1.5))
                                     .flex_none()
                                     .rounded(px(13.0))
                                     .overflow_hidden()
@@ -284,12 +326,15 @@ fn render_detail_view(
                             )
                             .child(
                                 div()
-                                    .w(px(text_width))
+                                    .w(px(info_width))
                                     .flex_none()
                                     .min_w(px(0.0))
                                     .flex()
                                     .flex_col()
                                     .gap(px(10.0))
+                                    .when(!parents.is_empty(), |el| {
+                                        el.child(render_episode_parents(item, parents, cx))
+                                    })
                                     .child(
                                         div()
                                             .w_full()
@@ -378,16 +423,14 @@ fn render_detail_view(
                                                 .child(SharedString::from(item.genres.join(" • "))),
                                         )
                                     })
-                                    .when_some(item.summary.clone(), |el, sum| {
-                                        el.child(
-                                            div()
-                                                .w_full()
-                                                .flex_none()
-                                                .text_size(px(13.5))
-                                                .line_height(px(22.0))
-                                                .text_color(rgb(0xD7DCE6))
-                                                .child(SharedString::from(sum)),
-                                        )
+                                    .when_some(item.summary.as_deref(), |el, sum| {
+                                        el.child(render_synopsis(
+                                            sum,
+                                            info_width.min(740.0),
+                                            dv.synopsis_expanded,
+                                            dv.catalog_key.clone().filter(|_| !local),
+                                            cx,
+                                        ))
                                     })
                                     .child(actions),
                             ),
@@ -613,6 +656,177 @@ fn render_detail_view(
 
 pub(crate) const RELATED_ROW_PREFIX: &str = "detail-related-";
 
+fn synopsis_preview(text: &str) -> Option<&str> {
+    let mut sentences = text
+        .split_sentence_bound_indices()
+        .filter(|(_, s)| !s.trim().is_empty());
+    let (start, _) = sentences.nth(2)?;
+    Some(text[..start].trim())
+}
+
+fn render_synopsis(
+    text: &str,
+    width: f32,
+    expanded: bool,
+    catalog: Option<String>,
+    cx: &mut Context<CinlumApp>,
+) -> impl IntoElement {
+    let preview = synopsis_preview(text);
+    let visible = if expanded {
+        text
+    } else {
+        preview.unwrap_or(text)
+    };
+    // Let the action row use extra space without stretching the reading column.
+    div()
+        .w(px(width))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .items_start()
+        .text_size(px(13.5))
+        .line_height(px(22.0))
+        .text_color(rgb(0xD7DCE6))
+        .child(div().w_full().child(SharedString::from(visible.to_owned())))
+        .when(preview.is_some(), |el| {
+            el.child(
+                div()
+                    .id("detail-toggle-synopsis")
+                    .py(px(4.0))
+                    .text_color(rgb(0xF5BB39))
+                    .cursor_pointer()
+                    .hover(|style| style.underline())
+                    .child(if expanded { "Read less" } else { "Read more" })
+                    .on_activate(rgb(0xFFFFFF), cx, move |app, _, cx| {
+                        if let Some(key) = &catalog {
+                            if let Some(view) = app.catalog_views.get_mut(key) {
+                                view.synopsis_expanded = !expanded;
+                            }
+                        } else {
+                            app.detail_view.synopsis_expanded = !expanded;
+                        }
+                        cx.notify();
+                    }),
+            )
+        })
+}
+
+struct EpisodeParent<'a> {
+    control: &'static str,
+    label: String,
+    id: Option<&'a str>,
+}
+
+fn episode_parents(item: &MediaItem) -> Vec<EpisodeParent<'_>> {
+    if item.media_type != MediaType::Episode {
+        return vec![];
+    }
+    let target = |id: &str| !id.trim().is_empty() && id != item.id && !item.server_id.is_empty();
+    let series_id = item.grandparent_id.as_deref().filter(|id| target(id));
+    let season_id = item.parent_id.as_deref().filter(|id| target(id));
+    let mut parents = Vec::new();
+    if let Some(label) = item
+        .grandparent_title
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or(series_id.map(|_| "Series"))
+    {
+        parents.push(EpisodeParent {
+            control: "detail-series",
+            label: label.to_owned(),
+            id: series_id,
+        });
+    }
+    let season = item
+        .parent_index_number
+        .map(|n| format!("S{n}"))
+        .or_else(|| item.parent_title.clone().filter(|s| !s.trim().is_empty()))
+        .or_else(|| season_id.map(|_| "Season".to_owned()));
+    let episode = item.index_number.map(|n| format!("E{n}"));
+    let label = [season, episode]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" – ");
+    if !label.is_empty() {
+        parents.push(EpisodeParent {
+            control: "detail-season",
+            label,
+            id: season_id,
+        });
+    }
+    parents
+}
+
+fn render_episode_parents(
+    item: &MediaItem,
+    parents: Vec<EpisodeParent<'_>>,
+    cx: &mut Context<CinlumApp>,
+) -> impl IntoElement {
+    let mut row = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .gap_3()
+        .text_size(px(15.0))
+        .text_color(rgb(0xFFFFFF));
+    for parent in parents {
+        let label = div().child(SharedString::from(parent.label));
+        if let Some(id) = parent.id {
+            let server = item.server_id.clone();
+            let id = id.to_owned();
+            row = row.child(
+                label
+                    .id(parent.control)
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(icon_svg("icons/chevron-right.svg", 13.0, rgb(0xFFFFFF)))
+                    .cursor_pointer()
+                    .hover(|style| style.underline())
+                    .on_activate(rgb(0xFFFFFF), cx, move |app, _, cx| {
+                        app.open_detail(server.clone(), id.clone(), cx)
+                    }),
+            );
+        } else {
+            row = row.child(label);
+        }
+    }
+    row
+}
+
+#[test]
+fn episode_links_use_distinct_parents_and_never_reopen_the_episode() {
+    let mut episode: MediaItem = serde_json::from_value(serde_json::json!({
+        "id":"ep","server_id":"s","server_name":"s","server_type":"Plex","media_type":"Episode",
+        "title":"Neue Jünger","duration_ms":1000,"view_offset_ms":0,"is_watched":false,"is_favorite":false,
+        "genres":[],"badges":{"is_hdr":false,"is_dolby_vision":false,"is_atmos":false},
+        "external_ids":{},"alternate_copies":[],
+        "grandparent_title":"Dexter","grandparent_id":"show","parent_id":"season",
+        "parent_index_number":6,"index_number":10
+    }))
+    .unwrap();
+    let parents = episode_parents(&episode);
+    assert_eq!(parents.len(), 2);
+    assert_eq!(parents[0].label, "Dexter");
+    assert_eq!(parents[0].id, Some("show"));
+    assert_eq!(parents[1].label, "S6 – E10");
+    assert_eq!(parents[1].id, Some("season"));
+    episode.parent_id = Some(episode.id.clone());
+    episode.grandparent_id = None;
+    assert!(episode_parents(&episode).iter().all(|p| p.id.is_none()));
+}
+
+#[test]
+fn synopsis_keeps_the_first_two_complete_sentences() {
+    assert_eq!(synopsis_preview("Er kommt. Sie geht!   "), None);
+    assert_eq!(
+        synopsis_preview("Er kommt. Sie geht! Was nun?"),
+        Some("Er kommt. Sie geht!")
+    );
+    assert_eq!(synopsis_preview("One? Two.\nThree."), Some("One? Two."));
+}
+
 pub(crate) fn related_row_id(server: &str, item: &str) -> String {
     format!("{RELATED_ROW_PREFIX}{server:?}-{item:?}")
 }
@@ -836,6 +1050,7 @@ pub fn render_catalog_detail(
         is_favorite: false,
         thumb_url: catalog.poster_url.clone(),
         art_url: catalog.backdrop_url.clone(),
+        square_art_url: None,
         clear_logo_url: None,
         parent_id: None,
         parent_title: None,
@@ -862,6 +1077,7 @@ pub fn render_catalog_detail(
     };
     let dv = crate::state::DetailViewState {
         catalog_key: Some(key.to_string()),
+        synopsis_expanded: view.synopsis_expanded,
         error: view.error.clone(),
         detail: Some(cinlum_core::MediaDetail {
             item,
@@ -972,6 +1188,7 @@ fn render_episode_row(
                 .gap(px(6.0))
                 .child(
                     div()
+                        .w_full()
                         .flex()
                         .items_center()
                         .gap_2()
@@ -989,27 +1206,50 @@ fn render_episode_row(
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(p.text)
                                 .child(SharedString::from(ep.title.clone())),
-                        )
-                        .when(ep.is_watched, |el| {
-                            el.child(badge_pill("WATCHED", rgba(0x22C55E26), p.success))
-                        }),
+                        ),
                 )
-                .when_some(ep.summary.clone(), |el, sum| {
-                    el.child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(p.text_muted)
-                            .line_clamp(2)
-                            .child(SharedString::from(sum)),
-                    )
-                }),
+                .when_some(
+                    ep.summary
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty()),
+                    |el, sum| {
+                        el.child(
+                            div()
+                                .w_full()
+                                .max_w(px(840.0))
+                                .text_size(px(12.0))
+                                .line_height(px(18.0))
+                                .text_color(p.text_muted)
+                                .text_ellipsis()
+                                .line_clamp(2)
+                                .child(SharedString::from(sum.to_owned())),
+                        )
+                    },
+                ),
         )
-        .when(!runtime.is_empty(), |el| {
+        .when(ep.is_watched || !runtime.is_empty(), |el| {
             el.child(
                 div()
-                    .text_size(px(12.0))
-                    .text_color(p.text_subtle)
-                    .child(SharedString::from(runtime)),
+                    .min_w(px(124.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(10.0))
+                    .when(ep.is_watched, |col| {
+                        col.child(badge_pill("WATCHED", rgba(0x22C55E26), p.success))
+                    })
+                    .when(!runtime.is_empty(), |col| {
+                        col.child(
+                            div()
+                                .flex_none()
+                                .whitespace_nowrap()
+                                .text_size(px(12.0))
+                                .text_color(p.text_subtle)
+                                .child(SharedString::from(runtime)),
+                        )
+                    }),
             )
         })
         .into_any_element()

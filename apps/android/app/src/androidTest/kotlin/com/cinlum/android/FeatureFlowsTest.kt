@@ -56,11 +56,17 @@ class FeatureFlowsTest {
 
     @Test fun destinationsAndEmptyStates() {
         waitFor("Welcome to Cinlum")
-        click("More")
+        click("Watchlist")
+        waitFor("Sign in to see your watchlist")
+        click("Library")
         for ((title, message) in listOf("Downloads" to "No downloads yet", "Live TV" to "No channels available.",
-            "Explore" to "Connect Plex", "Playlists" to "Nothing here yet.", "Watch Together" to "Create room",
+            "Catalogs & requests" to "Connect Plex",
+            "Playlists" to "Nothing here yet.", "Watch Together" to "Create room",
             "Services" to "Enable remote")) {
-            compose.onNode(hasText(title) and hasClickAction()).performScrollTo().performClick()
+            // Library shortcuts can be below the fold on a phone.
+            val destination = hasText(title) and hasClickAction()
+            compose.onNode(hasScrollToIndexAction()).performScrollToNode(destination)
+            compose.onNode(destination).assertIsDisplayed().performClick()
             waitFor(message)
             if (title == "Live TV") {
                 click("Favorites")
@@ -117,7 +123,7 @@ class FeatureFlowsTest {
                 compose.runOnUiThread { app.music.start(start, profile.id) }
                 waitFor("Fixture song")
                 compose.waitUntil(10000) { app.music.playing && app.music.lyrics.isNotEmpty() }
-                click("More")
+                click("Library")
                 compose.waitUntil(10000) { app.music.current !== start && app.music.playing }
                 assertTrue(app.music.upcoming.isEmpty())
                 click("Fixture song")

@@ -36,8 +36,8 @@ the upstream source history.
 | Project | Used for | Source and license |
 | --- | --- | --- |
 | [mpv / libmpv](https://mpv.io/) | Desktop native video and audio playback | Bundled with desktop installers. See each build’s media notices and corresponding source links |
-| [MPVKit](https://github.com/mpvkit/MPVKit/tree/98c3453e252922e3136422da3fbb2e341ed9edc8) | iPhone/iPad native playback frameworks | Pinned LGPL package; `1.1.0-n9.0.2`, commit `98c3453e252922e3136422da3fbb2e341ed9edc8` |
-| [FFmpeg](https://github.com/FFmpeg/FFmpeg/tree/946fcce07b6dcd0331c8cc609192aeff5e1924f8) | Demuxing, decoding, and media processing | `n9.0.2`; the additional iOS codec build uses LGPLv3 with no GPL components enabled |
+| [MPVKit](https://github.com/mpvkit/MPVKit/tree/a92e5605ec66108cb9d11ec8e5d9165feba0b255) | iPhone/iPad native playback frameworks | Pinned LGPL package; `1.1.1`, commit `a92e5605ec66108cb9d11ec8e5d9165feba0b255` |
+| [FFmpeg](https://github.com/FFmpeg/FFmpeg/tree/74e4393595cf2b5857f0da925c4e0dd74ea306e5) | Demuxing, decoding, and media processing | `n9.1`; the additional iOS codec build uses LGPLv3 with no GPL components enabled |
 | [dav1d](https://code.videolan.org/videolan/dav1d) and MPVKit's native dependencies | AV1 decoding and the rendering/subtitle stack | Framework checksums and pinned build recipes are recorded under `licenses/apple`; Apple binary publication awaits complete source verification |
 | [AndroidX Media3 / ExoPlayer](https://github.com/androidx/media) | Android playback | Apache-2.0 |
 | [AVFoundation / AVKit](https://developer.apple.com/av-foundation/) | Apple compatibility streams and TV playback | Apple platform frameworks, not redistributed as Cinlum source |
@@ -129,7 +129,7 @@ The Rust 1.100.1 standard-library attribution inventory is retained in
 
 ## Complete Rust dependency inventory
 
-This build resolves **788 third-party Rust packages**. The list includes
+This build resolves **790 third-party Rust packages**. The list includes
 platform-specific, build, and test dependencies; an individual binary uses a subset.
 Versions and declared license expressions come from the locked source manifests.
 Multiple license choices remain choices; this list does not relicense dependencies.
@@ -174,7 +174,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [async-compression](https://github.com/Nullus157/async-compression) | 0.4.54 | MIT OR Apache-2.0 | [Texts](licenses/rust/async-compression-0.4.54/LICENSE-APACHE) |
 | [async-executor](https://github.com/smol-rs/async-executor) | 1.14.1 | Apache-2.0 OR MIT | [Texts](licenses/rust/async-executor-1.14.1/LICENSE-APACHE) |
 | [async-fs](https://github.com/smol-rs/async-fs) | 2.3.0 | Apache-2.0 OR MIT | [Texts](licenses/rust/async-fs-2.3.0/LICENSE-APACHE) |
-| [async-io](https://github.com/smol-rs/async-io) | 2.6.0 | Apache-2.0 OR MIT | [Texts](licenses/rust/async-io-2.6.0/LICENSE-APACHE) |
+| [async-io](https://github.com/smol-rs/async-io) | 2.7.0 | Apache-2.0 OR MIT | [Texts](licenses/rust/async-io-2.7.0/LICENSE-APACHE) |
 | [async-lock](https://github.com/smol-rs/async-lock) | 3.5.0 | Apache-2.0 OR MIT | [Texts](licenses/rust/async-lock-3.5.0/LICENSE-APACHE) |
 | [async-net](https://github.com/smol-rs/async-net) | 2.0.0 | Apache-2.0 OR MIT | [Texts](licenses/rust/async-net-2.0.0/LICENSE-APACHE) |
 | [async-process](https://github.com/smol-rs/async-process) | 2.6.0 | Apache-2.0 OR MIT | [Texts](licenses/rust/async-process-2.6.0/LICENSE-APACHE) |
@@ -186,12 +186,12 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [atspi](https://github.com/odilia-app/atspi) | 0.29.0 | Apache-2.0 OR MIT | [Texts](licenses/rust/atspi-0.29.0/LICENSE-APACHE2.txt) |
 | [atspi-common](https://github.com/odilia-app/atspi) | 0.13.0 | Apache-2.0 OR MIT | [Texts](licenses/rust/atspi-common-0.13.0/LICENSE-APACHE2.txt) |
 | [atspi-proxies](https://github.com/odilia-app/atspi) | 0.13.0 | Apache-2.0 OR MIT | [Texts](licenses/rust/atspi-proxies-0.13.0/LICENSE-APACHE2.txt) |
-| [autocfg](https://github.com/cuviper/autocfg) | 1.5.1 | Apache-2.0 OR MIT | [Texts](licenses/rust/autocfg-1.5.1/LICENSE-APACHE) |
+| [autocfg](https://github.com/cuviper/autocfg) | 1.5.2 | Apache-2.0 OR MIT | [Texts](licenses/rust/autocfg-1.5.2/LICENSE-APACHE) |
 | [av-scenechange](https://github.com/rust-av/av-scenechange) | 0.14.1 | MIT | [Texts](licenses/rust/av-scenechange-0.14.1/LICENSE) |
 | [av1-grain](https://github.com/rust-av/av1-grain) | 0.2.5 | BSD-2-Clause | [Texts](licenses/rust/av1-grain-0.2.5/LICENSE) |
 | [avif-serialize](https://github.com/kornelski/avif-serialize) | 0.8.9 | BSD-3-Clause | [Texts](licenses/rust/avif-serialize-0.8.9/LICENSE) |
-| [aws-lc-rs](https://github.com/aws/aws-lc-rs) | 1.19.0 | ISC AND (Apache-2.0 OR ISC) | [Texts](licenses/rust/aws-lc-rs-1.19.0/LICENSE) |
-| [aws-lc-sys](https://github.com/aws/aws-lc-rs) | 0.47.0 | ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) | [Texts](licenses/rust/aws-lc-sys-0.47.0/LICENSE) |
+| [aws-lc-rs](https://github.com/aws/aws-lc-rs) | 1.20.0 | ISC AND (Apache-2.0 OR ISC) | [Texts](licenses/rust/aws-lc-rs-1.20.0/LICENSE) |
+| [aws-lc-sys](https://github.com/aws/aws-lc-rs) | 0.48.0 | ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) | [Texts](licenses/rust/aws-lc-sys-0.48.0/LICENSE) |
 | [backtrace](https://github.com/rust-lang/backtrace-rs) | 0.3.77 | MIT OR Apache-2.0 | [Texts](licenses/rust/backtrace-0.3.77/LICENSE-APACHE) |
 | [base64](https://github.com/marshallpierce/rust-base64) | 0.23.1 | MIT OR Apache-2.0 | [Texts](licenses/rust/base64-0.23.1/LICENSE-APACHE) |
 | [basic-toml](https://github.com/dtolnay/basic-toml) | 0.1.10 | MIT OR Apache-2.0 | [Texts](licenses/rust/basic-toml-0.1.10/LICENSE-APACHE) |
@@ -203,7 +203,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [bitstream-io](https://github.com/tuffy/bitstream-io) | 4.10.0 | MIT/Apache-2.0 | [Texts](licenses/rust/bitstream-io-4.10.0/LICENSE-APACHE) |
 | [block](http://github.com/SSheldon/rust-block) | 0.1.6 | MIT | [Texts](licenses/upstream/block-0.1.6/PACKAGE-NOTICE.txt) |
 | [block-buffer](https://github.com/RustCrypto/utils) | 0.10.4 | MIT OR Apache-2.0 | [Texts](licenses/rust/block-buffer-0.10.4/LICENSE-APACHE) |
-| [block-buffer](https://github.com/RustCrypto/utils) | 0.12.2 | MIT OR Apache-2.0 | [Texts](licenses/rust/block-buffer-0.12.2/LICENSE-APACHE) |
+| [block-buffer](https://github.com/RustCrypto/utils) | 0.12.3 | MIT OR Apache-2.0 | [Texts](licenses/rust/block-buffer-0.12.3/LICENSE-APACHE) |
 | [block-padding](https://github.com/RustCrypto/utils) | 0.3.3 | MIT OR Apache-2.0 | [Texts](licenses/rust/block-padding-0.3.3/LICENSE-APACHE) |
 | [block2](https://github.com/madsmtm/objc2) | 0.5.1 | MIT | [Texts](licenses/upstream/block2-0.5.1/LICENSE.txt) |
 | [block2](https://github.com/madsmtm/objc2) | 0.6.2 | MIT | [Texts](licenses/upstream/block2-0.6.2/LICENSE.md) |
@@ -222,7 +222,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [cargo_metadata](https://github.com/oli-obk/cargo_metadata) | 0.23.1 | MIT | [Texts](licenses/rust/cargo_metadata-0.23.1/LICENSE-MIT) |
 | [cbc](https://github.com/RustCrypto/block-modes) | 0.1.2 | MIT OR Apache-2.0 | [Texts](licenses/rust/cbc-0.1.2/LICENSE-APACHE) |
 | [cbindgen](https://github.com/mozilla/cbindgen) | 0.28.0 | MPL-2.0 | [Texts](licenses/rust/cbindgen-0.28.0/LICENSE) |
-| [cc](https://github.com/rust-lang/cc-rs) | 1.13.0 | MIT OR Apache-2.0 | [Texts](licenses/rust/cc-1.13.0/LICENSE-APACHE) |
+| [cc](https://github.com/rust-lang/cc-rs) | 1.15.0 | MIT OR Apache-2.0 | [Texts](licenses/rust/cc-1.15.0/LICENSE-APACHE) |
 | [cfg-if](https://github.com/rust-lang/cfg-if) | 1.0.5 | MIT OR Apache-2.0 | [Texts](licenses/rust/cfg-if-1.0.5/LICENSE-APACHE) |
 | [cfg_aliases](https://github.com/katharostech/cfg_aliases) | 0.2.2 | MIT | [Texts](licenses/rust/cfg_aliases-0.2.2/LICENSE) |
 | [chacha20](https://github.com/RustCrypto/stream-ciphers) | 0.10.2 | MIT OR Apache-2.0 | [Texts](licenses/rust/chacha20-0.10.2/LICENSE-APACHE) |
@@ -267,7 +267,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [crunchy](https://github.com/eira-fransham/crunchy) | 0.2.4 | MIT | [Texts](licenses/rust/crunchy-0.2.4/LICENSE) |
 | [crypto-common](https://github.com/RustCrypto/traits) | 0.1.7 | MIT OR Apache-2.0 | [Texts](licenses/rust/crypto-common-0.1.7/LICENSE-APACHE) |
 | [crypto-common](https://github.com/RustCrypto/traits) | 0.2.2 | MIT OR Apache-2.0 | [Texts](licenses/rust/crypto-common-0.2.2/LICENSE-APACHE) |
-| [ctor](https://github.com/mmastrac/linktime) | 1.0.14 | Apache-2.0 OR MIT | [Texts](licenses/rust/ctor-1.0.14/LICENSE-APACHE) |
+| [ctor](https://github.com/mmastrac/linktime) | 1.0.15 | Apache-2.0 OR MIT | [Texts](licenses/rust/ctor-1.0.15/LICENSE-APACHE) |
 | [data-encoding](https://github.com/ia0/data-encoding) | 2.11.1 | MIT | [Texts](licenses/rust/data-encoding-2.11.1/LICENSE) |
 | [data-url](https://github.com/servo/rust-url) | 0.3.2 | MIT OR Apache-2.0 | [Texts](licenses/rust/data-url-0.3.2/LICENSE-APACHE) |
 | [deranged](https://github.com/jhpratt/deranged) | 0.5.9 | MIT OR Apache-2.0 | [Texts](licenses/rust/deranged-0.5.9/LICENSE-Apache) |
@@ -310,7 +310,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [fax](https://github.com/pdf-rs/fax) | 0.2.7 | MIT | [Texts](licenses/rust/fax-0.2.7/LICENSE) |
 | [fdeflate](https://github.com/image-rs/fdeflate) | 0.3.7 | MIT OR Apache-2.0 | [Texts](licenses/rust/fdeflate-0.3.7/LICENSE-APACHE) |
 | [filedescriptor](https://github.com/wezterm/wezterm) | 0.8.3 | MIT | [Texts](licenses/rust/filedescriptor-0.8.3/LICENSE.md) |
-| [find-msvc-tools](https://github.com/rust-lang/cc-rs) | 0.1.17 | MIT OR Apache-2.0 | [Texts](licenses/rust/find-msvc-tools-0.1.17/LICENSE-APACHE) |
+| [find-msvc-tools](https://github.com/rust-lang/cc-rs) | 0.1.18 | MIT OR Apache-2.0 | [Texts](licenses/rust/find-msvc-tools-0.1.18/LICENSE-APACHE) |
 | [flate2](https://github.com/rust-lang/flate2-rs) | 1.1.11 | MIT OR Apache-2.0 | [Texts](licenses/rust/flate2-1.1.11/LICENSE-APACHE) |
 | [float-cmp](https://github.com/mikedilger/float-cmp) | 0.9.0 | MIT | [Texts](licenses/rust/float-cmp-0.9.0/LICENSE) |
 | [float-ord](https://github.com/notriddle/rust-float-ord) | 0.3.2 | MIT / Apache-2.0 | [Texts](licenses/rust/float-ord-0.3.2/LICENSE-APACHE) |
@@ -327,7 +327,6 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [form_urlencoded](https://github.com/servo/rust-url) | 1.2.3 | MIT OR Apache-2.0 | [Texts](licenses/rust/form_urlencoded-1.2.3/LICENSE-APACHE) |
 | [freetype-sys](https://github.com/PistonDevelopers/freetype-sys.git) | 0.20.1 | MIT | [Texts](licenses/rust/freetype-sys-0.20.1/LICENSE) |
 | [fs-err](https://github.com/andrewhickman/fs-err) | 3.3.2 | MIT OR Apache-2.0 | [Texts](licenses/rust/fs-err-3.3.2/LICENSE-APACHE) |
-| [fs_extra](https://github.com/webdesus/fs_extra) | 1.3.0 | MIT | [Texts](licenses/rust/fs_extra-1.3.0/LICENSE) |
 | [futures](https://github.com/rust-lang/futures-rs) | 0.3.34 | MIT OR Apache-2.0 | [Texts](licenses/rust/futures-0.3.34/LICENSE-APACHE) |
 | [futures-channel](https://github.com/rust-lang/futures-rs) | 0.3.34 | MIT OR Apache-2.0 | [Texts](licenses/rust/futures-channel-0.3.34/LICENSE-APACHE) |
 | [futures-core](https://github.com/rust-lang/futures-rs) | 0.3.34 | MIT OR Apache-2.0 | [Texts](licenses/rust/futures-core-0.3.34/LICENSE-APACHE) |
@@ -344,7 +343,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [getrandom](https://github.com/rust-random/getrandom) | 0.3.4 | MIT OR Apache-2.0 | [Texts](licenses/rust/getrandom-0.3.4/LICENSE-APACHE) |
 | [getrandom](https://github.com/rust-random/getrandom) | 0.4.4 | MIT OR Apache-2.0 | [Texts](licenses/rust/getrandom-0.4.4/LICENSE-APACHE) |
 | [gif](https://github.com/image-rs/image-gif) | 0.14.2 | MIT OR Apache-2.0 | [Texts](licenses/rust/gif-0.14.2/LICENSE-APACHE) |
-| [gimli](https://github.com/gimli-rs/gimli) | 0.34.0 | MIT OR Apache-2.0 | [Texts](licenses/rust/gimli-0.34.0/LICENSE-APACHE) |
+| [gimli](https://github.com/gimli-rs/gimli) | 0.34.1 | MIT OR Apache-2.0 | [Texts](licenses/rust/gimli-0.34.1/LICENSE-APACHE) |
 | [gl_generator](https://github.com/brendanzab/gl-rs/) | 0.14.0 | Apache-2.0 | [Texts](licenses/upstream/gl_generator-0.14.0/LICENSE) |
 | [glob](https://github.com/rust-lang/glob) | 0.3.4 | MIT OR Apache-2.0 | [Texts](licenses/rust/glob-0.3.4/LICENSE-APACHE) |
 | [glow](https://github.com/grovesNL/glow) | 0.17.0 | MIT OR Apache-2.0 OR Zlib | [Texts](licenses/rust/glow-0.17.0/LICENSE-APACHE) |
@@ -390,7 +389,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [httparse](https://github.com/seanmonstar/httparse) | 1.10.1 | MIT OR Apache-2.0 | [Texts](licenses/rust/httparse-1.10.1/LICENSE-APACHE) |
 | [hybrid-array](https://github.com/RustCrypto/hybrid-array) | 0.4.16 | MIT OR Apache-2.0 | [Texts](licenses/rust/hybrid-array-0.4.16/LICENSE-APACHE) |
 | [hyper](https://github.com/hyperium/hyper) | 1.13.1 | MIT | [Texts](licenses/rust/hyper-1.13.1/LICENSE) |
-| [hyper-rustls](https://github.com/rustls/hyper-rustls) | 0.27.10 | Apache-2.0 OR ISC OR MIT | [Texts](licenses/rust/hyper-rustls-0.27.10/LICENSE-APACHE) |
+| [hyper-rustls](https://github.com/rustls/hyper-rustls) | 0.27.11 | Apache-2.0 OR ISC OR MIT | [Texts](licenses/rust/hyper-rustls-0.27.11/LICENSE-APACHE) |
 | [hyper-util](https://github.com/hyperium/hyper-util) | 0.1.22 | MIT | [Texts](licenses/rust/hyper-util-0.1.22/LICENSE) |
 | [icu_collections](https://github.com/unicode-org/icu4x) | 2.4.0 | Unicode-3.0 | [Texts](licenses/rust/icu_collections-2.4.0/LICENSE) |
 | [icu_locale_core](https://github.com/unicode-org/icu4x) | 2.4.0 | Unicode-3.0 | [Texts](licenses/rust/icu_locale_core-2.4.0/LICENSE) |
@@ -409,10 +408,10 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [image-webp](https://github.com/image-rs/image-webp) | 0.2.5 | MIT OR Apache-2.0 | [Texts](licenses/rust/image-webp-0.2.5/LICENSE-APACHE) |
 | [imagesize](https://github.com/Roughsketch/imagesize) | 0.15.0 | MIT | [Texts](licenses/rust/imagesize-0.15.0/LICENSE) |
 | [imgref](https://github.com/kornelski/imgref) | 1.12.3 | CC0-1.0 OR Apache-2.0 | [Texts](licenses/rust/imgref-1.12.3/LICENSE-APACHE) |
-| [indexmap](https://github.com/indexmap-rs/indexmap) | 2.14.2 | Apache-2.0 OR MIT | [Texts](licenses/rust/indexmap-2.14.2/LICENSE-APACHE) |
+| [indexmap](https://github.com/indexmap-rs/indexmap) | 2.15.0 | Apache-2.0 OR MIT | [Texts](licenses/rust/indexmap-2.15.0/LICENSE-APACHE) |
 | [inout](https://github.com/RustCrypto/utils) | 0.1.4 | MIT OR Apache-2.0 | [Texts](licenses/rust/inout-0.1.4/LICENSE-APACHE) |
 | [interpolate_name](https://github.com/lu-zero/interpolate_name) | 0.2.4 | MIT | [Texts](licenses/rust/interpolate_name-0.2.4/LICENSE) |
-| [inventory](https://github.com/dtolnay/inventory) | 0.3.25 | MIT OR Apache-2.0 | [Texts](licenses/rust/inventory-0.3.25/LICENSE-APACHE) |
+| [inventory](https://github.com/dtolnay/inventory) | 0.3.27 | MIT OR Apache-2.0 | [Texts](licenses/rust/inventory-0.3.27/LICENSE-APACHE) |
 | [ipnet](https://github.com/krisprice/ipnet) | 2.12.3 | MIT OR Apache-2.0 | [Texts](licenses/rust/ipnet-2.12.3/LICENSE-APACHE) |
 | [is-docker](https://github.com/TheLarkInn/is-docker) | 0.2.0 | MIT | [Texts](licenses/rust/is-docker-0.2.0/LICENSE) |
 | [is-wsl](https://github.com/TheLarkInn/is-wsl) | 0.4.0 | MIT | [Texts](licenses/rust/is-wsl-0.4.0/LICENSE) |
@@ -433,14 +432,14 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [jni-sys](https://github.com/jni-rs/jni-sys) | 0.3.1 | MIT OR Apache-2.0 | [Texts](licenses/rust/jni-sys-0.3.1/LICENSE-APACHE) |
 | [jni-sys](https://github.com/jni-rs/jni-sys) | 0.4.1 | MIT OR Apache-2.0 | [Texts](licenses/rust/jni-sys-0.4.1/LICENSE-APACHE) |
 | [jni-sys-macros](https://github.com/jni-rs/jni-sys) | 0.4.1 | MIT OR Apache-2.0 | [Texts](licenses/upstream/jni-sys-macros-0.4.1/LICENSE-APACHE) |
-| [jobserver](https://github.com/rust-lang/jobserver-rs) | 0.1.35 | MIT OR Apache-2.0 | [Texts](licenses/rust/jobserver-0.1.35/LICENSE-APACHE) |
+| [jobserver](https://github.com/rust-lang/jobserver-rs) | 0.1.36 | MIT OR Apache-2.0 | [Texts](licenses/rust/jobserver-0.1.36/LICENSE-APACHE) |
 | [js-sys](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys) | 0.3.107 | MIT OR Apache-2.0 | [Texts](licenses/rust/js-sys-0.3.107/LICENSE-APACHE) |
 | [khronos-egl](https://github.com/timothee-haudebourg/khronos-egl) | 6.0.0 | MIT/Apache-2.0 | [Texts](licenses/rust/khronos-egl-6.0.0/LICENSE-APACHE) |
 | [khronos_api](https://github.com/brendanzab/gl-rs/) | 3.1.0 | Apache-2.0 | [Texts](licenses/upstream/khronos_api-3.1.0/LICENSE) |
-| [kurbo](https://github.com/linebender/kurbo) | 0.13.1 | Apache-2.0 OR MIT | [Texts](licenses/rust/kurbo-0.13.1/LICENSE-APACHE) |
+| [kurbo](https://github.com/linebender/kurbo) | 0.13.2 | Apache-2.0 OR MIT | [Texts](licenses/rust/kurbo-0.13.2/LICENSE-APACHE) |
 | [lazy_static](https://github.com/rust-lang-nursery/lazy-static.rs) | 1.5.1 | MIT OR Apache-2.0 | [Texts](licenses/rust/lazy_static-1.5.1/LICENSE-APACHE) |
 | [lebe](https://github.com/johannesvollmer/lebe) | 0.5.3 | BSD-3-Clause | [Texts](licenses/rust/lebe-0.5.3/LICENSE-BSD-3-Clause) |
-| [libc](https://github.com/rust-lang/libc) | 0.2.191 | MIT OR Apache-2.0 | [Texts](licenses/rust/libc-0.2.191/LICENSE-APACHE) |
+| [libc](https://github.com/rust-lang/libc) | 0.2.192 | MIT OR Apache-2.0 | [Texts](licenses/rust/libc-0.2.192/LICENSE-APACHE) |
 | [libfuzzer-sys](https://github.com/rust-fuzz/libfuzzer) | 0.4.13 | (MIT OR Apache-2.0) AND NCSA | [Texts](licenses/rust/libfuzzer-sys-0.4.13/LICENSE-APACHE) |
 | [libloading](https://github.com/nagisa/rust_libloading/) | 0.8.9 | ISC | [Texts](licenses/rust/libloading-0.8.9/LICENSE) |
 | [libloading](https://github.com/nagisa/rust_libloading/) | 0.9.1 | ISC | [Texts](licenses/rust/libloading-0.9.1/LICENSE) |
@@ -448,7 +447,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [libredox](https://gitlab.redox-os.org/redox-os/libredox.git) | 0.1.25 | MIT | [Texts](licenses/rust/libredox-0.1.25/LICENSE) |
 | [libsqlite3-sys](https://github.com/rusqlite/rusqlite) | 0.41.0 | MIT | [Texts](licenses/rust/libsqlite3-sys-0.41.0/LICENSE) |
 | [linebender_resource_handle](https://github.com/linebender/raw_resource_handle) | 0.1.1 | Apache-2.0 OR MIT | [Texts](licenses/rust/linebender_resource_handle-0.1.1/AUTHORS) |
-| [link-section](https://github.com/mmastrac/linktime) | 0.19.4 | Apache-2.0 OR MIT | [Texts](licenses/rust/link-section-0.19.4/LICENSE-APACHE) |
+| [link-section](https://github.com/mmastrac/linktime) | 0.19.5 | Apache-2.0 OR MIT | [Texts](licenses/rust/link-section-0.19.5/LICENSE-APACHE) |
 | [linktime-proc-macro](https://github.com/mmastrac/linktime) | 0.2.3 | Apache-2.0 OR MIT | [Texts](licenses/rust/linktime-proc-macro-0.2.3/LICENSE-APACHE) |
 | [linux-raw-sys](https://github.com/sunfishcode/linux-raw-sys) | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [Texts](licenses/rust/linux-raw-sys-0.12.1/COPYRIGHT) |
 | [litemap](https://github.com/unicode-org/icu4x) | 0.8.3 | Unicode-3.0 | [Texts](licenses/rust/litemap-0.8.3/LICENSE) |
@@ -470,9 +469,9 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [minimal-lexical](https://github.com/Alexhuszagh/minimal-lexical) | 0.2.1 | MIT/Apache-2.0 | [Texts](licenses/rust/minimal-lexical-0.2.1/LICENSE-APACHE) |
 | [miniz_oxide](https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide) | 0.8.9 | MIT OR Zlib OR Apache-2.0 | [Texts](licenses/rust/miniz_oxide-0.8.9/LICENSE) |
 | [miniz_oxide](https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide) | 0.9.1 | MIT OR Zlib OR Apache-2.0 | [Texts](licenses/rust/miniz_oxide-0.9.1/LICENSE) |
-| [mio](https://github.com/tokio-rs/mio) | 1.2.5 | MIT | [Texts](licenses/rust/mio-1.2.5/LICENSE) |
+| [mio](https://github.com/tokio-rs/mio) | 1.2.6 | MIT | [Texts](licenses/rust/mio-1.2.6/LICENSE) |
 | [moka](https://github.com/moka-rs/moka) | 0.12.16 | (MIT OR Apache-2.0) AND Apache-2.0 | [Texts](licenses/rust/moka-0.12.16/LICENSE-APACHE) |
-| [moxcms](https://github.com/awxkee/moxcms.git) | 0.8.1 | BSD-3-Clause OR Apache-2.0 | [Texts](licenses/rust/moxcms-0.8.1/LICENSE-APACHE.md) |
+| [moxcms](https://github.com/awxkee/moxcms.git) | 0.8.2 | BSD-3-Clause OR Apache-2.0 | [Texts](licenses/rust/moxcms-0.8.2/LICENSE-APACHE.md) |
 | [multiversion](https://github.com/calebzulawski/multiversion) | 0.8.1 | MIT OR Apache-2.0 | [Texts](licenses/rust/multiversion-0.8.1/LICENSE-APACHE) |
 | [multiversion-macros](https://github.com/calebzulawski/multiversion) | 0.8.1 | MIT OR Apache-2.0 | [Texts](licenses/rust/multiversion-macros-0.8.1/LICENSE-APACHE) |
 | [multiversion_no_op](https://github.com/hsivonen/multiversion_no_op) | 1.0.0 | Apache-2.0 OR MIT | [Texts](licenses/rust/multiversion_no_op-1.0.0/COPYRIGHT) |
@@ -486,7 +485,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [nom](https://github.com/rust-bakery/nom) | 8.0.0 | MIT | [Texts](licenses/rust/nom-8.0.0/LICENSE) |
 | [noop_proc_macro](https://github.com/lu-zero/noop_proc_macro) | 0.3.0 | MIT | [Texts](licenses/rust/noop_proc_macro-0.3.0/LICENSE) |
 | [normpath](https://github.com/dylni/normpath) | 1.5.2 | MIT OR Apache-2.0 | [Texts](licenses/rust/normpath-1.5.2/COPYRIGHT) |
-| [notify-rust](https://github.com/hoodie/notify-rust) | 4.19.0 | MIT OR Apache-2.0 | [Texts](licenses/rust/notify-rust-4.19.0/LICENSE-Apache) |
+| [notify-rust](https://github.com/hoodie/notify-rust) | 4.19.1 | MIT OR Apache-2.0 | [Texts](licenses/rust/notify-rust-4.19.1/LICENSE-Apache) |
 | [ntapi](https://github.com/MSxDOS/ntapi) | 0.4.3 | Apache-2.0 OR MIT | [Texts](licenses/rust/ntapi-0.4.3/LICENSE-APACHE) |
 | [num](https://github.com/rust-num/num) | 0.4.3 | MIT OR Apache-2.0 | [Texts](licenses/rust/num-0.4.3/LICENSE-APACHE) |
 | [num-bigint](https://github.com/rust-num/num-bigint) | 0.4.8 | MIT OR Apache-2.0 | [Texts](licenses/rust/num-bigint-0.4.8/LICENSE-APACHE) |
@@ -534,7 +533,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [openssl-probe](https://github.com/rustls/openssl-probe) | 0.2.2 | MIT OR Apache-2.0 | [Texts](licenses/rust/openssl-probe-0.2.2/LICENSE-APACHE) |
 | [option-ext](https://github.com/soc/option-ext.git) | 0.2.0 | MPL-2.0 | [Texts](licenses/rust/option-ext-0.2.0/LICENSE.txt) |
 | [ordered-float](https://github.com/reem/rust-ordered-float) | 5.5.1 | MIT | [Texts](licenses/rust/ordered-float-5.5.1/LICENSE-MIT) |
-| [ordered-stream](https://github.com/danieldg/ordered-stream) | 0.2.0 | MIT OR Apache-2.0 | [Texts](licenses/rust/ordered-stream-0.2.0/LICENSE-APACHE) |
+| [ordered-stream](https://github.com/z-galaxy/ordered-stream) | 0.2.1 | MIT OR Apache-2.0 | [Texts](licenses/rust/ordered-stream-0.2.1/LICENSE-APACHE) |
 | [parking](https://github.com/smol-rs/parking) | 2.2.1 | Apache-2.0 OR MIT | [Texts](licenses/rust/parking-2.2.1/LICENSE-APACHE) |
 | [parking_lot](https://github.com/Amanieu/parking_lot) | 0.12.5 | MIT OR Apache-2.0 | [Texts](licenses/rust/parking_lot-0.12.5/LICENSE-APACHE) |
 | [parking_lot_core](https://github.com/Amanieu/parking_lot) | 0.9.12 | MIT OR Apache-2.0 | [Texts](licenses/rust/parking_lot_core-0.9.12/LICENSE-APACHE) |
@@ -569,7 +568,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [proc-macro2](https://github.com/dtolnay/proc-macro2) | 1.0.107 | MIT OR Apache-2.0 | [Texts](licenses/rust/proc-macro2-1.0.107/LICENSE-APACHE) |
 | [profiling](https://github.com/aclysma/profiling) | 1.0.18 | MIT OR Apache-2.0 | [Texts](licenses/upstream/profiling-1.0.18/LICENSE-APACHE) |
 | [profiling-procmacros](https://github.com/aclysma/profiling) | 1.0.18 | MIT OR Apache-2.0 | [Texts](licenses/upstream/profiling-procmacros-1.0.18/LICENSE-APACHE) |
-| [pxfm](https://github.com/awxkee/pxfm) | 0.1.30 | BSD-3-Clause OR Apache-2.0 | [Texts](licenses/rust/pxfm-0.1.30/LICENSE-APACHE.md) |
+| [pxfm](https://github.com/awxkee/pxfm) | 0.2.2 | BSD-3-Clause OR Apache-2.0 | [Texts](licenses/rust/pxfm-0.2.2/LICENSE-APACHE.md) |
 | [qoi](https://github.com/aldanor/qoi-rust) | 0.4.1 | MIT/Apache-2.0 | [Texts](licenses/rust/qoi-0.4.1/LICENSE-APACHE) |
 | [quick-error](http://github.com/tailhook/quick-error) | 2.0.1 | MIT/Apache-2.0 | [Texts](licenses/rust/quick-error-2.0.1/LICENSE-APACHE) |
 | [quick-xml](https://github.com/tafia/quick-xml) | 0.41.0 | MIT | [Texts](licenses/rust/quick-xml-0.41.0/LICENSE-MIT.md) |
@@ -589,7 +588,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [rand_core](https://github.com/rust-random/rand) | 0.9.5 | MIT OR Apache-2.0 | [Texts](licenses/rust/rand_core-0.9.5/COPYRIGHT) |
 | [rand_pcg](https://github.com/rust-random/rngs) | 0.10.3 | MIT OR Apache-2.0 | [Texts](licenses/rust/rand_pcg-0.10.3/COPYRIGHT) |
 | [range-alloc](https://github.com/gfx-rs/range-alloc) | 0.1.5 | MIT OR Apache-2.0 | [Texts](licenses/rust/range-alloc-0.1.5/LICENSE.APACHE) |
-| [rangemap](https://github.com/jeffparsons/rangemap) | 1.9.0 | MIT/Apache-2.0 | [Texts](licenses/rust/rangemap-1.9.0/LICENSE-APACHE) |
+| [rangemap](https://github.com/jeffparsons/rangemap) | 1.10.0 | MIT/Apache-2.0 | [Texts](licenses/rust/rangemap-1.10.0/LICENSE-APACHE) |
 | [rav1e](https://github.com/xiph/rav1e/) | 0.8.1 | BSD-2-Clause | [Texts](licenses/rust/rav1e-0.8.1/LICENSE) |
 | [ravif](https://github.com/kornelski/cavif-rs) | 0.13.0 | BSD-3-Clause | [Texts](licenses/rust/ravif-0.13.0/LICENSE) |
 | [raw-window-handle](https://github.com/rust-windowing/raw-window-handle) | 0.6.2 | MIT OR Apache-2.0 OR Zlib | [Texts](licenses/rust/raw-window-handle-0.6.2/LICENSE-APACHE.md) |
@@ -598,6 +597,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [rayon-core](https://github.com/rayon-rs/rayon) | 1.13.0 | MIT OR Apache-2.0 | [Texts](licenses/rust/rayon-core-1.13.0/LICENSE-APACHE) |
 | [read-fonts](https://github.com/googlefonts/fontations) | 0.37.0 | MIT OR Apache-2.0 | [Texts](licenses/rust/read-fonts-0.37.0/LICENSE-APACHE) |
 | [read-fonts](https://github.com/googlefonts/fontations) | 0.41.0 | MIT OR Apache-2.0 | [Texts](licenses/rust/read-fonts-0.41.0/LICENSE-APACHE) |
+| [read-fonts](https://github.com/googlefonts/fontations) | 0.47.0 | MIT OR Apache-2.0 | [Texts](licenses/rust/read-fonts-0.47.0/LICENSE-APACHE) |
 | [redox_syscall](https://gitlab.redox-os.org/redox-os/syscall) | 0.5.18 | MIT | [Texts](licenses/rust/redox_syscall-0.5.18/LICENSE) |
 | [redox_users](https://gitlab.redox-os.org/redox-os/users) | 0.4.6 | MIT | [Texts](licenses/rust/redox_users-0.4.6/LICENSE) |
 | [redox_users](https://gitlab.redox-os.org/redox-os/users) | 0.5.3 | MIT | [Texts](licenses/rust/redox_users-0.5.3/LICENSE) |
@@ -616,10 +616,10 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [rusqlite](https://github.com/rusqlite/rusqlite) | 0.44.0 | MIT | [Texts](licenses/rust/rusqlite-0.44.0/LICENSE) |
 | [rustc-demangle](https://github.com/rust-lang/rustc-demangle) | 0.1.28 | MIT/Apache-2.0 | [Texts](licenses/rust/rustc-demangle-0.1.28/LICENSE-APACHE) |
 | [rustc-hash](https://github.com/rust-lang-nursery/rustc-hash) | 1.1.0 | Apache-2.0/MIT | [Texts](licenses/rust/rustc-hash-1.1.0/LICENSE-APACHE) |
-| [rustc-hash](https://github.com/rust-lang/rustc-hash) | 2.1.4 | Apache-2.0 OR MIT | [Texts](licenses/rust/rustc-hash-2.1.4/LICENSE-APACHE) |
+| [rustc-hash](https://github.com/rust-lang/rustc-hash) | 2.1.5 | Apache-2.0 OR MIT | [Texts](licenses/rust/rustc-hash-2.1.5/LICENSE-APACHE) |
 | [rustc_version](https://github.com/djc/rustc-version-rs) | 0.4.1 | MIT OR Apache-2.0 | [Texts](licenses/rust/rustc_version-0.4.1/LICENSE-APACHE) |
 | [rustix](https://github.com/bytecodealliance/rustix) | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [Texts](licenses/rust/rustix-1.1.6/COPYRIGHT) |
-| [rustls](https://github.com/rustls/rustls) | 0.23.48 | Apache-2.0 OR ISC OR MIT | [Texts](licenses/rust/rustls-0.23.48/LICENSE-APACHE) |
+| [rustls](https://github.com/rustls/rustls) | 0.23.49 | Apache-2.0 OR ISC OR MIT | [Texts](licenses/rust/rustls-0.23.49/LICENSE-APACHE) |
 | [rustls-native-certs](https://github.com/rustls/rustls-native-certs) | 0.8.5 | Apache-2.0 OR ISC OR MIT | [Texts](licenses/rust/rustls-native-certs-0.8.5/LICENSE) |
 | [rustls-pki-types](https://github.com/rustls/pki-types) | 1.16.0 | MIT OR Apache-2.0 | [Texts](licenses/rust/rustls-pki-types-1.16.0/LICENSE-APACHE) |
 | [rustls-platform-verifier](https://github.com/rustls/rustls-platform-verifier) | 0.7.1 | MIT OR Apache-2.0 | [Texts](licenses/rust/rustls-platform-verifier-0.7.1/LICENSE-APACHE) |
@@ -666,17 +666,18 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [siphasher](https://github.com/jedisct1/rust-siphash) | 1.0.5 | MIT OR Apache-2.0 | [Texts](licenses/rust/siphasher-1.0.5/COPYING) |
 | [skrifa](https://github.com/googlefonts/fontations) | 0.40.0 | MIT OR Apache-2.0 | [Texts](licenses/rust/skrifa-0.40.0/LICENSE-APACHE) |
 | [skrifa](https://github.com/googlefonts/fontations) | 0.44.0 | MIT OR Apache-2.0 | [Texts](licenses/rust/skrifa-0.44.0/LICENSE-APACHE) |
+| [skrifa](https://github.com/googlefonts/fontations) | 0.50.0 | MIT OR Apache-2.0 | [Texts](licenses/rust/skrifa-0.50.0/LICENSE-APACHE) |
 | [slab](https://github.com/tokio-rs/slab) | 0.4.12 | MIT | [Texts](licenses/rust/slab-0.4.12/LICENSE) |
 | [slotmap](https://github.com/orlp/slotmap) | 1.1.1 | Zlib | [Texts](licenses/rust/slotmap-1.1.1/LICENSE) |
-| [smallvec](https://github.com/smallvec/smallvec) | 1.16.6 | MIT OR Apache-2.0 | [Texts](licenses/rust/smallvec-1.16.6/LICENSE-APACHE) |
+| [smallvec](https://github.com/smallvec/smallvec) | 1.16.7 | MIT OR Apache-2.0 | [Texts](licenses/rust/smallvec-1.16.7/LICENSE-APACHE) |
 | [smawk](https://github.com/mgeisler/smawk) | 0.3.3 | MIT | [Texts](licenses/rust/smawk-0.3.3/LICENSE) |
 | [smol](https://github.com/smol-rs/smol) | 2.0.2 | Apache-2.0 OR MIT | [Texts](licenses/rust/smol-2.0.2/LICENSE-APACHE) |
 | [smol_str](https://github.com/rust-lang/rust-analyzer/tree/master/lib/smol_str) | 0.3.7 | MIT OR Apache-2.0 | [Texts](licenses/rust/smol_str-0.3.7/LICENSE-APACHE) |
-| [socket2](https://github.com/rust-lang/socket2) | 0.6.5 | MIT OR Apache-2.0 | [Texts](licenses/rust/socket2-0.6.5/LICENSE-APACHE) |
+| [socket2](https://github.com/rust-lang/socket2) | 0.6.7 | MIT OR Apache-2.0 | [Texts](licenses/rust/socket2-0.6.7/LICENSE-APACHE) |
 | [spin](https://github.com/mvdnes/spin-rs.git) | 0.10.1 | MIT | [Texts](licenses/rust/spin-0.10.1/LICENSE) |
 | [spin](https://github.com/mvdnes/spin-rs.git) | 0.9.9 | MIT | [Texts](licenses/rust/spin-0.9.9/LICENSE) |
 | [spirv](https://github.com/gfx-rs/rspirv) | 0.4.0+sdk-1.4.341.0 | Apache-2.0 | [Texts](licenses/upstream/spirv-0.4.0+sdk-1.4.341.0/LICENSE) |
-| [sqlite-wasm-rs](https://github.com/Spxg/sqlite-wasm-rs) | 0.7.0 | MIT | [Texts](licenses/rust/sqlite-wasm-rs-0.7.0/LICENSE) |
+| [sqlite-wasm-rs](https://github.com/Spxg/sqlite-wasm-rs) | 0.7.1 | MIT | [Texts](licenses/rust/sqlite-wasm-rs-0.7.1/LICENSE) |
 | [stable_deref_trait](https://github.com/storyyeller/stable_deref_trait) | 1.2.1 | MIT OR Apache-2.0 | [Texts](licenses/rust/stable_deref_trait-1.2.1/LICENSE-APACHE) |
 | [static_assertions](https://github.com/nvzqz/static-assertions-rs) | 1.1.0 | MIT OR Apache-2.0 | [Texts](licenses/rust/static_assertions-1.1.0/LICENSE-APACHE) |
 | [strict-num](https://github.com/RazrFalcon/strict-num) | 0.1.1 | MIT | [Texts](licenses/rust/strict-num-0.1.1/LICENSE) |
@@ -686,7 +687,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [subtle](https://github.com/dalek-cryptography/subtle) | 2.6.1 | BSD-3-Clause | [Texts](licenses/rust/subtle-2.6.1/LICENSE) |
 | [svg_fmt](https://github.com/nical/rust_debug) | 0.4.5 | MIT/Apache-2.0 | [Texts](licenses/upstream/svg_fmt-0.4.5/LICENSE) |
 | [svgtypes](https://github.com/linebender/svgtypes) | 0.16.2 | Apache-2.0 OR MIT | [Texts](licenses/rust/svgtypes-0.16.2/AUTHORS) |
-| [swash](https://github.com/dfrg/swash) | 0.2.10 | Apache-2.0 OR MIT | [Texts](licenses/rust/swash-0.2.10/LICENSE-APACHE) |
+| [swash](https://github.com/dfrg/swash) | 0.2.11 | Apache-2.0 OR MIT | [Texts](licenses/rust/swash-0.2.11/LICENSE-APACHE) |
 | [syn](https://github.com/dtolnay/syn) | 2.0.119 | MIT OR Apache-2.0 | [Texts](licenses/rust/syn-2.0.119/LICENSE-APACHE) |
 | [syn](https://github.com/dtolnay/syn) | 3.0.10 | MIT OR Apache-2.0 | [Texts](licenses/rust/syn-3.0.10/LICENSE-APACHE) |
 | [sync_wrapper](https://github.com/Actyx/sync_wrapper) | 1.0.3 | Apache-2.0 | [Texts](licenses/rust/sync_wrapper-1.0.3/LICENSE) |
@@ -715,7 +716,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [tiny-skia-path](https://github.com/linebender/tiny-skia/tree/master/path) | 0.12.0 | BSD-3-Clause | [Texts](licenses/rust/tiny-skia-path-0.12.0/LICENSE) |
 | [tinystr](https://github.com/unicode-org/icu4x) | 0.8.5 | Unicode-3.0 | [Texts](licenses/rust/tinystr-0.8.5/LICENSE) |
 | [tinyvec](https://github.com/Lokathor/tinyvec) | 1.13.3 | Zlib OR Apache-2.0 OR MIT | [Texts](licenses/rust/tinyvec-1.13.3/LICENSE-APACHE.md) |
-| [tokio](https://github.com/tokio-rs/tokio) | 1.54.2 | MIT | [Texts](licenses/rust/tokio-1.54.2/LICENSE) |
+| [tokio](https://github.com/tokio-rs/tokio) | 1.55.0 | MIT | [Texts](licenses/rust/tokio-1.55.0/LICENSE) |
 | [tokio-macros](https://github.com/tokio-rs/tokio) | 2.7.2 | MIT | [Texts](licenses/rust/tokio-macros-2.7.2/LICENSE) |
 | [tokio-rustls](https://github.com/rustls/tokio-rustls) | 0.26.6 | MIT OR Apache-2.0 | [Texts](licenses/rust/tokio-rustls-0.26.6/LICENSE-APACHE) |
 | [tokio-tungstenite](https://github.com/snapview/tokio-tungstenite) | 0.30.0 | MIT | [Texts](licenses/rust/tokio-tungstenite-0.30.0/LICENSE) |
@@ -725,7 +726,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [toml_datetime](https://github.com/toml-rs/toml) | 0.6.11 | MIT OR Apache-2.0 | [Texts](licenses/rust/toml_datetime-0.6.11/LICENSE-APACHE) |
 | [toml_datetime](https://github.com/toml-rs/toml) | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | [Texts](licenses/rust/toml_datetime-1.1.3+spec-1.1.0/LICENSE-APACHE) |
 | [toml_edit](https://github.com/toml-rs/toml) | 0.22.27 | MIT OR Apache-2.0 | [Texts](licenses/rust/toml_edit-0.22.27/LICENSE-APACHE) |
-| [toml_edit](https://github.com/toml-rs/toml) | 0.25.21+spec-1.1.0 | MIT OR Apache-2.0 | [Texts](licenses/rust/toml_edit-0.25.21+spec-1.1.0/LICENSE-APACHE) |
+| [toml_edit](https://github.com/toml-rs/toml) | 0.25.22+spec-1.1.0 | MIT OR Apache-2.0 | [Texts](licenses/rust/toml_edit-0.25.22+spec-1.1.0/LICENSE-APACHE) |
 | [toml_parser](https://github.com/toml-rs/toml) | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 | [Texts](licenses/rust/toml_parser-1.1.7+spec-1.1.0/LICENSE-APACHE) |
 | [toml_write](https://github.com/toml-rs/toml) | 0.1.2 | MIT OR Apache-2.0 | [Texts](licenses/rust/toml_write-0.1.2/LICENSE-APACHE) |
 | [toml_writer](https://github.com/toml-rs/toml) | 1.2.0+spec-1.1.0 | MIT OR Apache-2.0 | [Texts](licenses/rust/toml_writer-1.2.0+spec-1.1.0/LICENSE-APACHE) |
@@ -735,7 +736,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [tower-service](https://github.com/tower-rs/tower) | 0.3.3 | MIT | [Texts](licenses/rust/tower-service-0.3.3/LICENSE) |
 | [tracing](https://github.com/tokio-rs/tracing) | 0.1.45 | MIT | [Texts](licenses/rust/tracing-0.1.45/LICENSE) |
 | [tracing-attributes](https://github.com/tokio-rs/tracing) | 0.1.32 | MIT | [Texts](licenses/rust/tracing-attributes-0.1.32/LICENSE) |
-| [tracing-core](https://github.com/tokio-rs/tracing) | 0.1.36 | MIT | [Texts](licenses/rust/tracing-core-0.1.36/LICENSE) |
+| [tracing-core](https://github.com/tokio-rs/tracing) | 0.1.37 | MIT | [Texts](licenses/rust/tracing-core-0.1.37/LICENSE) |
 | [try-lock](https://github.com/seanmonstar/try-lock) | 0.2.5 | MIT | [Texts](licenses/rust/try-lock-0.2.5/LICENSE) |
 | [ttf-parser](https://github.com/harfbuzz/ttf-parser) | 0.25.1 | MIT OR Apache-2.0 | [Texts](licenses/rust/ttf-parser-0.25.1/LICENSE-APACHE) |
 | [tungstenite](https://github.com/snapview/tungstenite-rs) | 0.30.0 | MIT OR Apache-2.0 | [Texts](licenses/rust/tungstenite-0.30.0/LICENSE-APACHE) |
@@ -894,11 +895,11 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [yoke](https://github.com/unicode-org/icu4x) | 0.8.4 | Unicode-3.0 | [Texts](licenses/rust/yoke-0.8.4/LICENSE) |
 | [yoke-derive](https://github.com/unicode-org/icu4x) | 0.8.4 | Unicode-3.0 | [Texts](licenses/rust/yoke-derive-0.8.4/LICENSE) |
 | [zbus](https://github.com/z-galaxy/zbus/) | 5.19.0 | MIT | [Texts](licenses/rust/zbus-5.19.0/LICENSE) |
-| [zbus](https://github.com/z-galaxy/zbus/) | 6.6.0 | MIT | [Texts](licenses/rust/zbus-6.6.0/LICENSE) |
+| [zbus](https://github.com/z-galaxy/zbus/) | 6.8.0 | MIT | [Texts](licenses/rust/zbus-6.8.0/LICENSE) |
 | [zbus-lockstep](https://github.com/luukvanderduim/zbus-lockstep) | 0.5.2 | MIT | [Texts](licenses/rust/zbus-lockstep-0.5.2/LICENSE-MIT) |
 | [zbus-lockstep-macros](https://github.com/luukvanderduim/zbus-lockstep) | 0.5.2 | MIT | [Texts](licenses/rust/zbus-lockstep-macros-0.5.2/LICENSE-MIT) |
 | [zbus_macros](https://github.com/z-galaxy/zbus/) | 5.19.0 | MIT | [Texts](licenses/rust/zbus_macros-5.19.0/LICENSE) |
-| [zbus_macros](https://github.com/z-galaxy/zbus/) | 6.6.0 | MIT | [Texts](licenses/rust/zbus_macros-6.6.0/LICENSE) |
+| [zbus_macros](https://github.com/z-galaxy/zbus/) | 6.8.0 | MIT | [Texts](licenses/rust/zbus_macros-6.8.0/LICENSE) |
 | [zbus_names](https://github.com/z-galaxy/zbus/) | 4.3.5 | MIT | [Texts](licenses/rust/zbus_names-4.3.5/LICENSE) |
 | [zbus_utils](https://github.com/z-galaxy/zbus/) | 6.2.0 | MIT | [Texts](licenses/rust/zbus_utils-6.2.0/LICENSE) |
 | [zbus_xml](https://github.com/z-galaxy/zbus/) | 5.2.1 | MIT | [Texts](licenses/rust/zbus_xml-5.2.1/LICENSE) |
@@ -916,14 +917,15 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [zerotrie](https://github.com/unicode-org/icu4x) | 0.2.5 | Unicode-3.0 | [Texts](licenses/rust/zerotrie-0.2.5/LICENSE) |
 | [zerovec](https://github.com/unicode-org/icu4x) | 0.11.9 | Unicode-3.0 | [Texts](licenses/rust/zerovec-0.11.9/LICENSE) |
 | [zerovec-derive](https://github.com/unicode-org/icu4x) | 0.11.7 | Unicode-3.0 | [Texts](licenses/rust/zerovec-derive-0.11.7/LICENSE) |
-| [zip](https://github.com/zip-rs/zip2) | 9.9.0 | MIT | [Texts](licenses/rust/zip-9.9.0/LICENSE) |
-| [zlib-rs](https://github.com/trifectatechfoundation/zlib-rs) | 0.6.9 | Zlib | [Texts](licenses/rust/zlib-rs-0.6.9/LICENSE) |
+| [zip](https://github.com/zip-rs/zip2) | 9.10.0 | MIT | [Texts](licenses/rust/zip-9.10.0/LICENSE) |
+| [zlib-rs](https://github.com/trifectatechfoundation/zlib-rs) | 0.6.10 | Zlib | [Texts](licenses/rust/zlib-rs-0.6.10/LICENSE) |
 | [zmij](https://github.com/dtolnay/zmij) | 1.0.23 | MIT | [Texts](licenses/rust/zmij-1.0.23/LICENSE-MIT) |
+| [zocket](https://github.com/z-galaxy/zocket) | 0.2.1 | MIT | [Texts](licenses/rust/zocket-0.2.1/LICENSE) |
 | [zopfli](https://github.com/zopfli-rs/zopfli) | 0.8.4 | Apache-2.0 | [Texts](licenses/rust/zopfli-0.8.4/COPYING) |
-| [zruntime](https://github.com/z-galaxy/zruntime) | 0.2.4 | MIT | [Texts](licenses/rust/zruntime-0.2.4/LICENSE) |
-| [zune-core](https://github.com/etemesi254/zune-image) | 0.5.4 | MIT OR Apache-2.0 OR Zlib | [Texts](licenses/rust/zune-core-0.5.4/LICENSE-APACHE) |
-| [zune-inflate](https://github.com/etemesi254/zune-image/tree/main/zune-inflate) | 0.2.54 | MIT OR Apache-2.0 OR Zlib | [Texts](licenses/upstream/zune-inflate-0.2.54/LICENSE-ZLIB) |
-| [zune-jpeg](https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg) | 0.5.15 | MIT OR Apache-2.0 OR Zlib | [Texts](licenses/rust/zune-jpeg-0.5.15/LICENSE-APACHE) |
+| [zruntime](https://github.com/z-galaxy/zruntime) | 0.2.5 | MIT | [Texts](licenses/rust/zruntime-0.2.5/LICENSE) |
+| [zune-core](https://github.com/etemesi254/zune-image) | 0.5.5 | MIT OR Apache-2.0 OR Zlib | [Texts](licenses/rust/zune-core-0.5.5/LICENSE-APACHE) |
+| [zune-inflate](https://github.com/etemesi254/zune-image/tree/dev/crates/zune-inflate) | 0.2.55 | MIT OR Apache-2.0 OR Zlib | [Texts](licenses/rust/zune-inflate-0.2.55/LICENSE-APACHE) |
+| [zune-jpeg](https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg) | 0.5.17 | MIT OR Apache-2.0 OR Zlib | [Texts](licenses/rust/zune-jpeg-0.5.17/LICENSE-APACHE) |
 | [zvariant](https://github.com/z-galaxy/zbus/) | 5.15.1 | MIT | [Texts](licenses/rust/zvariant-5.15.1/LICENSE) |
 | [zvariant_derive](https://github.com/z-galaxy/zbus/) | 5.15.1 | MIT | [Texts](licenses/rust/zvariant_derive-5.15.1/LICENSE) |
 | [zvariant_utils](https://github.com/z-galaxy/zbus/) | 4.2.0 | MIT | [Texts](licenses/rust/zvariant_utils-4.2.0/LICENSE) |
@@ -959,7 +961,7 @@ Their original repositories provide their source, license, and attribution.
 
 ## Complete Android dependency inventory
 
-The locked runtime and test graphs resolve **161 Android components**.
+The locked runtime and test graphs resolve **196 Android components**.
 A `runtime` row is part of the release classpath; `tests` marks a test-only component.
 POM license declarations and embedded JAR/AAR notices are preserved under `licenses/android/`.
 
@@ -968,13 +970,13 @@ POM license declarations and embedded JAR/AAR notices are preserved under `licen
 
 | Package | Version | Declared licenses | Scope |
 | --- | --- | --- | --- |
-| `androidx.activity:activity` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.activity:activity-compose` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.activity:activity-ktx` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.annotation:annotation` | 1.10.0 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.activity:activity` | 1.13.1 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.activity:activity-compose` | 1.13.1 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.activity:activity-ktx` | 1.13.1 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.annotation:annotation` | 1.11.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.annotation:annotation-experimental` | 1.4.1 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.annotation:annotation-jvm` | 1.10.0 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.appcompat:appcompat-resources` | 1.6.1 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.annotation:annotation-jvm` | 1.11.0 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.appcompat:appcompat-resources` | 1.7.1 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.arch.core:core-common` | 2.2.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.arch.core:core-runtime` | 2.2.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.autofill:autofill` | 1.0.0 | The Apache Software License, Version 2.0 | runtime |
@@ -1030,10 +1032,10 @@ POM license declarations and embedded JAR/AAR notices are preserved under `licen
 | `androidx.customview:customview` | 1.0.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.customview:customview-poolingcontainer` | 1.0.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.emoji2:emoji2` | 1.7.0 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.exifinterface:exifinterface` | 1.3.7 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.exifinterface:exifinterface` | 1.4.2 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.graphics:graphics-path` | 1.1.0 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.graphics:graphics-shapes` | 1.0.1 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.graphics:graphics-shapes-android` | 1.0.1 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.graphics:graphics-shapes` | 1.1.0 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.graphics:graphics-shapes-android` | 1.1.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.interpolator:interpolator` | 1.0.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.lifecycle:lifecycle-common` | 2.11.1 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.lifecycle:lifecycle-common-java8` | 2.11.1 | The Apache Software License, Version 2.0 | runtime |
@@ -1053,23 +1055,23 @@ POM license declarations and embedded JAR/AAR notices are preserved under `licen
 | `androidx.lifecycle:lifecycle-viewmodel-savedstate` | 2.11.1 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.lifecycle:lifecycle-viewmodel-savedstate-android` | 2.11.1 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.media:media` | 1.7.0 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.media3:media3-common` | 1.11.1 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.media3:media3-container` | 1.11.1 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.media3:media3-database` | 1.11.1 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.media3:media3-datasource` | 1.11.1 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.media3:media3-datasource-okhttp` | 1.11.1 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.media3:media3-decoder` | 1.11.1 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.media3:media3-effect` | 1.11.1 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.media3:media3-exoplayer` | 1.11.1 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.media3:media3-exoplayer-hls` | 1.11.1 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.media3:media3-extractor` | 1.11.1 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.media3:media3-session` | 1.11.1 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.media3:media3-ui` | 1.11.1 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.media3:media3-common` | 1.11.2 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.media3:media3-container` | 1.11.2 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.media3:media3-database` | 1.11.2 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.media3:media3-datasource` | 1.11.2 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.media3:media3-datasource-okhttp` | 1.11.2 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.media3:media3-decoder` | 1.11.2 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.media3:media3-effect` | 1.11.2 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.media3:media3-exoplayer` | 1.11.2 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.media3:media3-exoplayer-hls` | 1.11.2 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.media3:media3-extractor` | 1.11.2 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.media3:media3-session` | 1.11.2 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.media3:media3-ui` | 1.11.2 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.navigationevent:navigationevent` | 1.1.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.navigationevent:navigationevent-android` | 1.1.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.navigationevent:navigationevent-compose` | 1.1.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.navigationevent:navigationevent-compose-android` | 1.1.0 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.profileinstaller:profileinstaller` | 1.4.0 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.profileinstaller:profileinstaller` | 1.4.1 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.recyclerview:recyclerview` | 1.3.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.savedstate:savedstate` | 1.5.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.savedstate:savedstate-android` | 1.5.0 | The Apache Software License, Version 2.0 | runtime |
@@ -1091,32 +1093,67 @@ POM license declarations and embedded JAR/AAR notices are preserved under `licen
 | `androidx.window:window` | 1.5.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.window:window-core` | 1.5.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.window:window-core-android` | 1.5.0 | The Apache Software License, Version 2.0 | runtime |
-| `com.google.accompanist:accompanist-drawablepainter` | 0.32.0 | The Apache Software License, Version 2.0 | runtime |
+| `com.google.accompanist:accompanist-drawablepainter` | 0.37.3 | The Apache Software License, Version 2.0 | runtime |
 | `com.google.code.findbugs:jsr305` | 3.0.2 | The Apache Software License, Version 2.0 | tests |
 | `com.google.errorprone:error_prone_annotations` | 2.52.0 | Apache 2.0 | runtime |
 | `com.google.guava:failureaccess` | 1.0.3 | Apache License, Version 2.0 | runtime |
 | `com.google.guava:guava` | 33.8.0-android | Apache License, Version 2.0 | runtime |
 | `com.google.guava:listenablefuture` | 9999.0-empty-to-avoid-conflict-with-guava | The Apache Software License, Version 2.0 | runtime |
 | `com.google.j2objc:j2objc-annotations` | 3.1 | Apache License, Version 2.0 | runtime |
-| `com.google.zxing:core` | 3.5.4 | The Apache Software License, Version 2.0 | runtime |
+| `com.google.zxing:core` | 3.6.0 | The Apache Software License, Version 2.0 | runtime |
 | `com.squareup.okhttp3:okhttp` | 5.5.1 | The Apache Software License, Version 2.0 | runtime |
 | `com.squareup.okhttp3:okhttp-android` | 5.5.1 | The Apache Software License, Version 2.0 | runtime |
-| `com.squareup.okio:okio` | 3.18.1 | The Apache Software License, Version 2.0 | runtime |
-| `com.squareup.okio:okio-jvm` | 3.18.1 | The Apache Software License, Version 2.0 | runtime |
-| `io.coil-kt:coil` | 2.7.0 | The Apache License, Version 2.0 | runtime |
-| `io.coil-kt:coil-base` | 2.7.0 | The Apache License, Version 2.0 | runtime |
-| `io.coil-kt:coil-compose` | 2.7.0 | The Apache License, Version 2.0 | runtime |
-| `io.coil-kt:coil-compose-base` | 2.7.0 | The Apache License, Version 2.0 | runtime |
+| `com.squareup.okio:okio` | 3.18.2 | The Apache Software License, Version 2.0 | runtime |
+| `com.squareup.okio:okio-jvm` | 3.18.2 | The Apache Software License, Version 2.0 | runtime |
+| `io.coil-kt.coil3:coil` | 3.7.0 | The Apache License, Version 2.0 | runtime |
+| `io.coil-kt.coil3:coil-android` | 3.7.0 | The Apache License, Version 2.0 | runtime |
+| `io.coil-kt.coil3:coil-compose` | 3.7.0 | The Apache License, Version 2.0 | runtime |
+| `io.coil-kt.coil3:coil-compose-android` | 3.7.0 | The Apache License, Version 2.0 | runtime |
+| `io.coil-kt.coil3:coil-compose-core` | 3.7.0 | The Apache License, Version 2.0 | runtime |
+| `io.coil-kt.coil3:coil-compose-core-android` | 3.7.0 | The Apache License, Version 2.0 | runtime |
+| `io.coil-kt.coil3:coil-core` | 3.7.0 | The Apache License, Version 2.0 | runtime |
+| `io.coil-kt.coil3:coil-core-android` | 3.7.0 | The Apache License, Version 2.0 | runtime |
+| `io.coil-kt.coil3:coil-network-core` | 3.7.0 | The Apache License, Version 2.0 | runtime |
+| `io.coil-kt.coil3:coil-network-core-android` | 3.7.0 | The Apache License, Version 2.0 | runtime |
+| `io.coil-kt.coil3:coil-network-okhttp` | 3.7.0 | The Apache License, Version 2.0 | runtime |
+| `io.coil-kt.coil3:coil-network-okhttp-android` | 3.7.0 | The Apache License, Version 2.0 | runtime |
 | `javax.inject:javax.inject` | 1 | Apache-2.0 | tests |
 | `junit:junit` | 4.13.2 | Eclipse Public License 1.0 | tests |
 | `net.java.dev.jna:jna` | 5.19.1 | LGPL-2.1-or-later; Apache-2.0 | runtime |
 | `org.hamcrest:hamcrest-core` | 1.3 | New BSD License | tests |
 | `org.hamcrest:hamcrest-library` | 1.3 | New BSD License | tests |
 | `org.jetbrains:annotations` | 23.0.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.androidx.lifecycle:lifecycle-common` | 2.9.6 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.androidx.lifecycle:lifecycle-runtime` | 2.9.6 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.androidx.lifecycle:lifecycle-runtime-compose` | 2.9.6 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.androidx.savedstate:savedstate` | 1.3.6 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.androidx.savedstate:savedstate-compose` | 1.3.6 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.animation:animation` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.animation:animation-android` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.animation:animation-core` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.animation:animation-core-android` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.foundation:foundation` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.foundation:foundation-android` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.foundation:foundation-layout` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.foundation:foundation-layout-android` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.runtime:runtime` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.runtime:runtime-android` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.runtime:runtime-saveable` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.runtime:runtime-saveable-android` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.ui:ui` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.ui:ui-android` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.ui:ui-geometry` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.ui:ui-geometry-android` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.ui:ui-graphics` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.ui:ui-graphics-android` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.ui:ui-text` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.ui:ui-text-android` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.ui:ui-unit` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.ui:ui-unit-android` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.ui:ui-util` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.ui:ui-util-android` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
 | `org.jetbrains.kotlin:kotlin-stdlib` | 2.5.0 | Apache-2.0 | runtime |
 | `org.jetbrains.kotlin:kotlin-stdlib-common` | 2.5.0 | Apache-2.0 | runtime |
-| `org.jetbrains.kotlin:kotlin-stdlib-jdk7` | 1.9.0 | The Apache License, Version 2.0 | runtime |
-| `org.jetbrains.kotlin:kotlin-stdlib-jdk8` | 1.9.0 | The Apache License, Version 2.0 | runtime |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-android` | 1.11.0 | Apache-2.0 | runtime |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-bom` | 1.11.0 | Apache-2.0 | runtime |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-core` | 1.11.0 | Apache-2.0 | runtime |
@@ -1165,14 +1202,14 @@ framework source and relink inputs have been verified.**
 | MoltenVK | 1.4.2 | [Pinned recipe](https://github.com/mpvkit/moltenvk-build/tree/e28ea272b73573ef02d256c8abd067f47d925103) |
 | Libshaderc_combined | 2025.5.0 | [Pinned recipe](https://github.com/mpvkit/libshaderc-build/tree/ed375d782f39ea47d218bbf6bd4ef8ab9081a9d8) |
 | lcms2 | 2.17.0 | [Pinned recipe](https://github.com/mpvkit/lcms2-build/tree/9ffcc2ea5588d9f9bc32ed9350d2a6f7394a19c8) |
-| Libplacebo | 7.360.1 | [Pinned recipe](https://github.com/mpvkit/libplacebo-build/tree/2e695206593508ce3429ab0807d1962d39a6fc9b) |
+| Libplacebo | 7.387.0 | [Pinned recipe](https://github.com/mpvkit/libplacebo-build/tree/2f22551f61c57ec117b020c545127739939c5f6b) |
 | Libdav1d | 1.5.3 | [Pinned recipe](https://github.com/mpvkit/libdav1d-build/tree/d8e86b1c168a8b142e3d2f4787ad8d3b67255cf8) |
-| Libavcodec | 1.1.0-n9.0.2 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/98c3453e252922e3136422da3fbb2e341ed9edc8) |
-| Libavdevice | 1.1.0-n9.0.2 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/98c3453e252922e3136422da3fbb2e341ed9edc8) |
-| Libavformat | 1.1.0-n9.0.2 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/98c3453e252922e3136422da3fbb2e341ed9edc8) |
-| Libavfilter | 1.1.0-n9.0.2 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/98c3453e252922e3136422da3fbb2e341ed9edc8) |
-| Libavutil | 1.1.0-n9.0.2 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/98c3453e252922e3136422da3fbb2e341ed9edc8) |
-| Libswresample | 1.1.0-n9.0.2 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/98c3453e252922e3136422da3fbb2e341ed9edc8) |
-| Libswscale | 1.1.0-n9.0.2 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/98c3453e252922e3136422da3fbb2e341ed9edc8) |
+| Libavcodec | 1.1.1 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/a92e5605ec66108cb9d11ec8e5d9165feba0b255) |
+| Libavdevice | 1.1.1 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/a92e5605ec66108cb9d11ec8e5d9165feba0b255) |
+| Libavformat | 1.1.1 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/a92e5605ec66108cb9d11ec8e5d9165feba0b255) |
+| Libavfilter | 1.1.1 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/a92e5605ec66108cb9d11ec8e5d9165feba0b255) |
+| Libavutil | 1.1.1 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/a92e5605ec66108cb9d11ec8e5d9165feba0b255) |
+| Libswresample | 1.1.1 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/a92e5605ec66108cb9d11ec8e5d9165feba0b255) |
+| Libswscale | 1.1.1 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/a92e5605ec66108cb9d11ec8e5d9165feba0b255) |
 | Libuchardet | 0.0.8 | [Pinned recipe](https://github.com/mpvkit/libuchardet-build/tree/e6e7f8bf87f35b8919cc32b51575843402aeb479) |
-| Libmpv | 1.1.0-n9.0.2 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/98c3453e252922e3136422da3fbb2e341ed9edc8) |
+| Libmpv | 1.1.1 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/a92e5605ec66108cb9d11ec8e5d9165feba0b255) |

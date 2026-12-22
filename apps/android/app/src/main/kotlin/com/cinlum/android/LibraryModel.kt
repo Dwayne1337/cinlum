@@ -49,6 +49,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
 
     var pairingCode by mutableStateOf<String?>(null)
     val navigation = mutableStateListOf<Page>()
+    var minimizedVideo by mutableStateOf<Page.Play?>(null)
     var tab by mutableStateOf(Tab.HOME)
     var settings by mutableStateOf<AppSettings?>(null)
         private set
@@ -199,6 +200,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     fun reload(reset: Boolean = false) {
         refresh?.cancel()
         if (reset) {
+            minimizedVideo = null
             watchedChanges.clear()
             favorites.clear()
             library = null

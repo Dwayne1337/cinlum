@@ -23,6 +23,7 @@ swiftc -O -parse-as-library \
     apps/apple/Shared/Views/Components/ProfileAvatar.swift \
     apps/apple/Shared/Views/Components/MediaCardView.swift \
     apps/apple/Shared/Views/Detail/MediaDetailView.swift \
+    apps/apple/Shared/Views/Explore/DiscoveryDetails.swift \
     apps/apple/Shared/Views/Downloads/DownloadUpdates.swift \
     apps/apple/Tests/DownloadUpdateFixtures.swift \
     apps/apple/Tests/ViewFixtures.swift \
@@ -66,6 +67,15 @@ class Server(http.server.BaseHTTPRequestHandler):
             body = {}
         elif url.path == '/identity':
             body = {'MediaContainer': {'machineIdentifier': self.server.machine_id}}
+        elif url.path == '/library/metadata/series':
+            if 'includeRelated' in parse_qs(url.query):
+                return self.send_error(503)
+            body = {'MediaContainer': {'Metadata': [
+                {'ratingKey': 'series', 'type': 'show', 'title': 'Dexter', 'childCount': 1}
+            ]}}
+        elif url.path == '/library/metadata/series/children':
+            body = {'MediaContainer': {'size': 2, 'Directory': [{'key': '/library/metadata/series/allLeaves'}],
+                    'Metadata': [{'ratingKey': 'season', 'type': 'season', 'title': 'Season 6', 'index': 6}]}}
         elif '/hubs/search' in self.path or '/library/metadata/' in self.path:
             def movie(key, library, resolution, codec):
                 return {'ratingKey': key, 'type': 'movie', 'title': 'Example', 'year': 2026,

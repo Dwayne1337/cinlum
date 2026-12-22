@@ -4,13 +4,13 @@
     {
       "artifacts": [
         {
-          "filename": "activity-1.13.0.aar",
-          "sha256": "bd4f19a5f00effed0eecad0a310b1f2169b9fc66236a3ba743a222eb77747ee1"
+          "filename": "activity-1.13.1.aar",
+          "sha256": "b54d282c7e9a8ea2d4af398113f024aa3d21ff56fa6b3ce7dbc51af49126eb4c"
         }
       ],
       "group": "androidx.activity",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/activity#1.13.0",
-      "id": "androidx.activity:activity:1.13.0",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/activity#1.13.1",
+      "id": "androidx.activity:activity:1.13.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -21,7 +21,7 @@
       "notices": [
         {
           "archive_entry": "META-INF/androidx/activity/activity/LICENSE.txt",
-          "artifact_filename": "activity-1.13.0.aar",
+          "artifact_filename": "activity-1.13.1.aar",
           "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
@@ -38,23 +38,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/a5c53e074754835d30621618616e783b5b71875c2e7988ab06082348152e314e.txt",
-          "sha256": "a5c53e074754835d30621618616e783b5b71875c2e7988ab06082348152e314e",
-          "source_filename": "activity-1.13.0.pom"
+          "path": "licenses/android/poms/5f667b7bb8e5e13aa96a09d1b3a03024f565d475e5a98d323a66ab9250466e6e.txt",
+          "sha256": "5f667b7bb8e5e13aa96a09d1b3a03024f565d475e5a98d323a66ab9250466e6e",
+          "source_filename": "activity-1.13.1.pom"
         }
       ],
-      "version": "1.13.0"
+      "version": "1.13.1"
     },
     {
       "artifacts": [
         {
-          "filename": "activity-compose-1.13.0.aar",
-          "sha256": "2b5da3033d4924e833868e140c3edfc0c03208710b6b9fb2c9d9a47560ba55fa"
+          "filename": "activity-compose-1.13.1.aar",
+          "sha256": "a1de0b76e75b941a5db5e7dd5308b855c3302c4a8a5aba4210d9aae17e8da883"
         }
       ],
       "group": "androidx.activity",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/activity#1.13.0",
-      "id": "androidx.activity:activity-compose:1.13.0",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/activity#1.13.1",
+      "id": "androidx.activity:activity-compose:1.13.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -65,7 +65,7 @@
       "notices": [
         {
           "archive_entry": "META-INF/androidx/activity/activity-compose/LICENSE.txt",
-          "artifact_filename": "activity-compose-1.13.0.aar",
+          "artifact_filename": "activity-compose-1.13.1.aar",
           "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
@@ -82,23 +82,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/cb6a8ff89ffb7f107f214050e9fb32b0d0b0f665d8de7c9e4e2a4d5fea9951e9.txt",
-          "sha256": "cb6a8ff89ffb7f107f214050e9fb32b0d0b0f665d8de7c9e4e2a4d5fea9951e9",
-          "source_filename": "activity-compose-1.13.0.pom"
+          "path": "licenses/android/poms/224699ed95abf07ad3e9e395f27eaff82bf39d67e596cab7fda0e2713d7b3388.txt",
+          "sha256": "224699ed95abf07ad3e9e395f27eaff82bf39d67e596cab7fda0e2713d7b3388",
+          "source_filename": "activity-compose-1.13.1.pom"
         }
       ],
-      "version": "1.13.0"
+      "version": "1.13.1"
     },
     {
       "artifacts": [
         {
-          "filename": "activity-ktx-1.13.0.aar",
-          "sha256": "b5541dc5f74e35389f1e9fdca8b5770c49d2c1360de16f398ce5c1e07a003244"
+          "filename": "activity-ktx-1.13.1.aar",
+          "sha256": "193a7f28bfb54b8b7b39c241452b136c6c3bdaf68f2953c1176de4a05a2d1783"
         }
       ],
       "group": "androidx.activity",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/activity#1.13.0",
-      "id": "androidx.activity:activity-ktx:1.13.0",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/activity#1.13.1",
+      "id": "androidx.activity:activity-ktx:1.13.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -109,7 +109,7 @@
       "notices": [
         {
           "archive_entry": "META-INF/androidx/activity/activity-ktx/LICENSE.txt",
-          "artifact_filename": "activity-ktx-1.13.0.aar",
+          "artifact_filename": "activity-ktx-1.13.1.aar",
           "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
@@ -126,18 +126,18 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/79d63d7b13c43f92faf63ade9fc6a4ab45e8e42493dbaa138c7a736184a4c775.txt",
-          "sha256": "79d63d7b13c43f92faf63ade9fc6a4ab45e8e42493dbaa138c7a736184a4c775",
-          "source_filename": "activity-ktx-1.13.0.pom"
+          "path": "licenses/android/poms/dd8aef10a79f25906da3a886ddbab09d6272787ee4dc6337ba2c0578b25422fd.txt",
+          "sha256": "dd8aef10a79f25906da3a886ddbab09d6272787ee4dc6337ba2c0578b25422fd",
+          "source_filename": "activity-ktx-1.13.1.pom"
         }
       ],
-      "version": "1.13.0"
+      "version": "1.13.1"
     },
     {
       "artifacts": [],
       "group": "androidx.annotation",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/annotation#1.10.0",
-      "id": "androidx.annotation:annotation:1.10.0",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/annotation#1.11.0",
+      "id": "androidx.annotation:annotation:1.11.0",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -159,12 +159,12 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/880f7bf4b35d060746cbef319d4a052b4bd826bb71b40500e55319721ffa4e76.txt",
-          "sha256": "880f7bf4b35d060746cbef319d4a052b4bd826bb71b40500e55319721ffa4e76",
-          "source_filename": "annotation-1.10.0.pom"
+          "path": "licenses/android/poms/5f9fbe3a6fa004e3523d5bbecbb9f34d1727e7c869aeaa50ae34efd21bd0e0e5.txt",
+          "sha256": "5f9fbe3a6fa004e3523d5bbecbb9f34d1727e7c869aeaa50ae34efd21bd0e0e5",
+          "source_filename": "annotation-1.11.0.pom"
         }
       ],
-      "version": "1.10.0"
+      "version": "1.11.0"
     },
     {
       "artifacts": [
@@ -207,13 +207,13 @@
     {
       "artifacts": [
         {
-          "filename": "annotation-jvm-1.10.0.jar",
-          "sha256": "ddd072ddbb553178e205517ce777b2f05aa9e412982d9ecb4eedc74f1212f697"
+          "filename": "annotation-jvm-1.11.0.jar",
+          "sha256": "a83b827cc17fd6b41c7bf5e7a2a2b40a0895b00b3e30fdfdb820b49dc7b667f3"
         }
       ],
       "group": "androidx.annotation",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/annotation#1.10.0",
-      "id": "androidx.annotation:annotation-jvm:1.10.0",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/annotation#1.11.0",
+      "id": "androidx.annotation:annotation-jvm:1.11.0",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -224,7 +224,7 @@
       "notices": [
         {
           "archive_entry": "META-INF/androidx/annotation/annotation/LICENSE.txt",
-          "artifact_filename": "annotation-jvm-1.10.0.jar",
+          "artifact_filename": "annotation-jvm-1.11.0.jar",
           "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
@@ -241,23 +241,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/5eece0903b4810aa1da85414dc4c2746046d878a543aa12dd4f1fe74171f7506.txt",
-          "sha256": "5eece0903b4810aa1da85414dc4c2746046d878a543aa12dd4f1fe74171f7506",
-          "source_filename": "annotation-jvm-1.10.0.pom"
+          "path": "licenses/android/poms/3f7aba30028eed40866ecd93e6e1e2618ff7215e2fea97837d7569a92c682865.txt",
+          "sha256": "3f7aba30028eed40866ecd93e6e1e2618ff7215e2fea97837d7569a92c682865",
+          "source_filename": "annotation-jvm-1.11.0.pom"
         }
       ],
-      "version": "1.10.0"
+      "version": "1.11.0"
     },
     {
       "artifacts": [
         {
-          "filename": "appcompat-resources-1.6.1.aar",
-          "sha256": "db915dbf49357863de1669ff9fdd8e9008d65fe357af6cce9ae63043ad5f6617"
+          "filename": "appcompat-resources-1.7.1.aar",
+          "sha256": "8e2db31224ca53b108c784da2b361959062716d416b210cfef3d5a3828306df0"
         }
       ],
       "group": "androidx.appcompat",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/appcompat#1.6.1",
-      "id": "androidx.appcompat:appcompat-resources:1.6.1",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/appcompat#1.7.1",
+      "id": "androidx.appcompat:appcompat-resources:1.7.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -278,12 +278,12 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/d9fd339b2b637051ba5934c8d87c7b9c7d368d47b5fa847d6c269da2852cfc63.txt",
-          "sha256": "d9fd339b2b637051ba5934c8d87c7b9c7d368d47b5fa847d6c269da2852cfc63",
-          "source_filename": "appcompat-resources-1.6.1.pom"
+          "path": "licenses/android/poms/2faf922e8c3d706f29d862b3fbb3aa1347705c21c6eae18586d2bb1f7366ea01.txt",
+          "sha256": "2faf922e8c3d706f29d862b3fbb3aa1347705c21c6eae18586d2bb1f7366ea01",
+          "source_filename": "appcompat-resources-1.7.1.pom"
         }
       ],
-      "version": "1.6.1"
+      "version": "1.7.1"
     },
     {
       "artifacts": [
@@ -2457,13 +2457,13 @@
     {
       "artifacts": [
         {
-          "filename": "exifinterface-1.3.7.aar",
-          "sha256": "0e8f1832266c5b0667ad3d3b1098e624e49a09075493a014a7e88af01fd30ad3"
+          "filename": "exifinterface-1.4.2.aar",
+          "sha256": "6bb2b68682a2023c55f35f941444ffea0157947b061e4fd7606ba935e2e77425"
         }
       ],
       "group": "androidx.exifinterface",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/exifinterface#1.3.7",
-      "id": "androidx.exifinterface:exifinterface:1.3.7",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/exifinterface#1.4.2",
+      "id": "androidx.exifinterface:exifinterface:1.4.2",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -2472,6 +2472,12 @@
       ],
       "name": "exifinterface",
       "notices": [
+        {
+          "archive_entry": "META-INF/androidx/exifinterface/exifinterface/LICENSE.txt",
+          "artifact_filename": "exifinterface-1.4.2.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
+          "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
+        },
         {
           "path": "licenses/standard/Apache-2.0.txt",
           "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
@@ -2484,12 +2490,12 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/37dbc6b87a2409cea5588d58c8f3acab9ea82cc688ee57a201a210450ff30e0e.txt",
-          "sha256": "37dbc6b87a2409cea5588d58c8f3acab9ea82cc688ee57a201a210450ff30e0e",
-          "source_filename": "exifinterface-1.3.7.pom"
+          "path": "licenses/android/poms/b11c0763f3094d28664412b7d3316bb5d1a785810fb7b4fe5f356cd5cbcd1725.txt",
+          "sha256": "b11c0763f3094d28664412b7d3316bb5d1a785810fb7b4fe5f356cd5cbcd1725",
+          "source_filename": "exifinterface-1.4.2.pom"
         }
       ],
-      "version": "1.3.7"
+      "version": "1.4.2"
     },
     {
       "artifacts": [
@@ -2544,8 +2550,8 @@
     {
       "artifacts": [],
       "group": "androidx.graphics",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/graphics#1.0.1",
-      "id": "androidx.graphics:graphics-shapes:1.0.1",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/graphics#1.1.0",
+      "id": "androidx.graphics:graphics-shapes:1.1.0",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -2566,23 +2572,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/76b50ce664fa44a4b16542081e088991cf316ae6e723aa4cd01a62719f1a8a27.txt",
-          "sha256": "76b50ce664fa44a4b16542081e088991cf316ae6e723aa4cd01a62719f1a8a27",
-          "source_filename": "graphics-shapes-1.0.1.pom"
+          "path": "licenses/android/poms/8d0cc5fbf5814b9fabdfdc2fa2adc064bb99378c4cb0cd1254aed7647437ca59.txt",
+          "sha256": "8d0cc5fbf5814b9fabdfdc2fa2adc064bb99378c4cb0cd1254aed7647437ca59",
+          "source_filename": "graphics-shapes-1.1.0.pom"
         }
       ],
-      "version": "1.0.1"
+      "version": "1.1.0"
     },
     {
       "artifacts": [
         {
-          "filename": "graphics-shapes-release.aar",
-          "sha256": "7171269a4122feabb071768df46d10b362e47ac75fd0aa8dbcafa1f44f61b40c"
+          "filename": "graphics-shapes.aar",
+          "sha256": "1c959206c3c917f261897b33c2fe9d8263686475091a497ce08f0210a0ff0eec"
         }
       ],
       "group": "androidx.graphics",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/graphics#1.0.1",
-      "id": "androidx.graphics:graphics-shapes-android:1.0.1",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/graphics#1.1.0",
+      "id": "androidx.graphics:graphics-shapes-android:1.1.0",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -2593,7 +2599,7 @@
       "notices": [
         {
           "archive_entry": "META-INF/androidx/graphics/graphics-shapes/LICENSE.txt",
-          "artifact_filename": "graphics-shapes-release.aar",
+          "artifact_filename": "graphics-shapes.aar",
           "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
@@ -2609,12 +2615,12 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/81de7bcc8549084d104d5af33b120f93e10d45424a15a454cfa1f24304aa4d11.txt",
-          "sha256": "81de7bcc8549084d104d5af33b120f93e10d45424a15a454cfa1f24304aa4d11",
-          "source_filename": "graphics-shapes-android-1.0.1.pom"
+          "path": "licenses/android/poms/488c33dd2b8f99d8de7c3d6e3752bf9194179095f6467fbe2d371b0aba58b1bc.txt",
+          "sha256": "488c33dd2b8f99d8de7c3d6e3752bf9194179095f6467fbe2d371b0aba58b1bc",
+          "source_filename": "graphics-shapes-android-1.1.0.pom"
         }
       ],
-      "version": "1.0.1"
+      "version": "1.1.0"
     },
     {
       "artifacts": [
@@ -3374,13 +3380,13 @@
     {
       "artifacts": [
         {
-          "filename": "media3-common-1.11.1.aar",
-          "sha256": "50813cf219c7c93ed8a32a750891ca6d1280729ecf7a90c49567adacd67ef31b"
+          "filename": "media3-common-1.11.2.aar",
+          "sha256": "0a0a63a7b8a04373dcec765d9172c3b5013f3945ffe5dc98192bbadc4f9f6d8e"
         }
       ],
       "group": "androidx.media3",
       "homepage": null,
-      "id": "androidx.media3:media3-common:1.11.1",
+      "id": "androidx.media3:media3-common:1.11.2",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3401,23 +3407,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/146d4b5763b1393f6ce63075fe6e4a6b20a25bd88642081337d5e1d0856d18ce.txt",
-          "sha256": "146d4b5763b1393f6ce63075fe6e4a6b20a25bd88642081337d5e1d0856d18ce",
-          "source_filename": "media3-common-1.11.1.pom"
+          "path": "licenses/android/poms/7b3355f3505026f401da126cd052c15e0b8010b3291886c4d17a97d5f59349c4.txt",
+          "sha256": "7b3355f3505026f401da126cd052c15e0b8010b3291886c4d17a97d5f59349c4",
+          "source_filename": "media3-common-1.11.2.pom"
         }
       ],
-      "version": "1.11.1"
+      "version": "1.11.2"
     },
     {
       "artifacts": [
         {
-          "filename": "media3-container-1.11.1.aar",
+          "filename": "media3-container-1.11.2.aar",
           "sha256": "930fca2f018f06f1d08c12599f8c97f31eddbd728edee5de06eb53a882f8fc54"
         }
       ],
       "group": "androidx.media3",
       "homepage": null,
-      "id": "androidx.media3:media3-container:1.11.1",
+      "id": "androidx.media3:media3-container:1.11.2",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3438,23 +3444,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/1ef9ab1218b7c78ed5cf79455c8dc082e5c1277495ee36a3bcd5fb5e00164447.txt",
-          "sha256": "1ef9ab1218b7c78ed5cf79455c8dc082e5c1277495ee36a3bcd5fb5e00164447",
-          "source_filename": "media3-container-1.11.1.pom"
+          "path": "licenses/android/poms/2307d72a70bec5411326af56bfb2591a0a691c340ca8d5389959b92323152bfc.txt",
+          "sha256": "2307d72a70bec5411326af56bfb2591a0a691c340ca8d5389959b92323152bfc",
+          "source_filename": "media3-container-1.11.2.pom"
         }
       ],
-      "version": "1.11.1"
+      "version": "1.11.2"
     },
     {
       "artifacts": [
         {
-          "filename": "media3-database-1.11.1.aar",
+          "filename": "media3-database-1.11.2.aar",
           "sha256": "520e6f814e42a7d428db187ac073b453c0fcba0f4f5f4edd1cf33fafd2cfb740"
         }
       ],
       "group": "androidx.media3",
       "homepage": null,
-      "id": "androidx.media3:media3-database:1.11.1",
+      "id": "androidx.media3:media3-database:1.11.2",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3475,23 +3481,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/1b7e2419d3f839764d3646a1d8552092c1e7e58b8e75371502cee9055841a3c9.txt",
-          "sha256": "1b7e2419d3f839764d3646a1d8552092c1e7e58b8e75371502cee9055841a3c9",
-          "source_filename": "media3-database-1.11.1.pom"
+          "path": "licenses/android/poms/cdacb0f9151723669a0ab66ba630f36f612d9e4d8494541c935ce9eb7d8005fd.txt",
+          "sha256": "cdacb0f9151723669a0ab66ba630f36f612d9e4d8494541c935ce9eb7d8005fd",
+          "source_filename": "media3-database-1.11.2.pom"
         }
       ],
-      "version": "1.11.1"
+      "version": "1.11.2"
     },
     {
       "artifacts": [
         {
-          "filename": "media3-datasource-1.11.1.aar",
+          "filename": "media3-datasource-1.11.2.aar",
           "sha256": "490fd23c7562a6a1183d63bf854b291ae3a77dce5a151450aa1937148c80c60b"
         }
       ],
       "group": "androidx.media3",
       "homepage": null,
-      "id": "androidx.media3:media3-datasource:1.11.1",
+      "id": "androidx.media3:media3-datasource:1.11.2",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3512,23 +3518,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/947de388b37b2c3209bee98f3af6b5ba900485c1f8ca5cb25869dd11b6fedca9.txt",
-          "sha256": "947de388b37b2c3209bee98f3af6b5ba900485c1f8ca5cb25869dd11b6fedca9",
-          "source_filename": "media3-datasource-1.11.1.pom"
+          "path": "licenses/android/poms/96b0027039d54e503f859f0085b9f6d4e3cf9f03221fff44b88dc3a4bf01fec6.txt",
+          "sha256": "96b0027039d54e503f859f0085b9f6d4e3cf9f03221fff44b88dc3a4bf01fec6",
+          "source_filename": "media3-datasource-1.11.2.pom"
         }
       ],
-      "version": "1.11.1"
+      "version": "1.11.2"
     },
     {
       "artifacts": [
         {
-          "filename": "media3-datasource-okhttp-1.11.1.aar",
+          "filename": "media3-datasource-okhttp-1.11.2.aar",
           "sha256": "e34237025865cc24168fcc9653d52ce66ad92d2cfdd2068e751a919846b76908"
         }
       ],
       "group": "androidx.media3",
       "homepage": null,
-      "id": "androidx.media3:media3-datasource-okhttp:1.11.1",
+      "id": "androidx.media3:media3-datasource-okhttp:1.11.2",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3549,23 +3555,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/f2fc4a067b4245885f366b3bd8d8f6e688121169986dba5b78a76d8f1ae5cafe.txt",
-          "sha256": "f2fc4a067b4245885f366b3bd8d8f6e688121169986dba5b78a76d8f1ae5cafe",
-          "source_filename": "media3-datasource-okhttp-1.11.1.pom"
+          "path": "licenses/android/poms/5c0d78e4edd1bd8db255b6f3fd5943b15e0a37046b42d9e88342585ea9c30e68.txt",
+          "sha256": "5c0d78e4edd1bd8db255b6f3fd5943b15e0a37046b42d9e88342585ea9c30e68",
+          "source_filename": "media3-datasource-okhttp-1.11.2.pom"
         }
       ],
-      "version": "1.11.1"
+      "version": "1.11.2"
     },
     {
       "artifacts": [
         {
-          "filename": "media3-decoder-1.11.1.aar",
+          "filename": "media3-decoder-1.11.2.aar",
           "sha256": "c3bcd704959026e0d644b0260f9e682a2e26e7357c2cf82d990bcb323f800d49"
         }
       ],
       "group": "androidx.media3",
       "homepage": null,
-      "id": "androidx.media3:media3-decoder:1.11.1",
+      "id": "androidx.media3:media3-decoder:1.11.2",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3586,23 +3592,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/a0e4e32378b098da0399303e787d6b05ab3e928a38364ed54cbf6873516eb81f.txt",
-          "sha256": "a0e4e32378b098da0399303e787d6b05ab3e928a38364ed54cbf6873516eb81f",
-          "source_filename": "media3-decoder-1.11.1.pom"
+          "path": "licenses/android/poms/6a0a3dc38031aec886558ddbbba595401d6c01738e771aeff64c608da353437c.txt",
+          "sha256": "6a0a3dc38031aec886558ddbbba595401d6c01738e771aeff64c608da353437c",
+          "source_filename": "media3-decoder-1.11.2.pom"
         }
       ],
-      "version": "1.11.1"
+      "version": "1.11.2"
     },
     {
       "artifacts": [
         {
-          "filename": "media3-effect-1.11.1.aar",
+          "filename": "media3-effect-1.11.2.aar",
           "sha256": "aacaf7d4cc410ee0e4fe731a1d1b156d22ce263a45bc6bf17a6dbd6f2182f0ab"
         }
       ],
       "group": "androidx.media3",
       "homepage": null,
-      "id": "androidx.media3:media3-effect:1.11.1",
+      "id": "androidx.media3:media3-effect:1.11.2",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3623,23 +3629,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/4be0bfb33569c2ed7671ed1fdd45eff93cd0cd89454ca2b68bc1394544380cfe.txt",
-          "sha256": "4be0bfb33569c2ed7671ed1fdd45eff93cd0cd89454ca2b68bc1394544380cfe",
-          "source_filename": "media3-effect-1.11.1.pom"
+          "path": "licenses/android/poms/98f6b7387252a11ca0dc6f72e778652bfb4ebd54444b685b8fdfce1caf03469b.txt",
+          "sha256": "98f6b7387252a11ca0dc6f72e778652bfb4ebd54444b685b8fdfce1caf03469b",
+          "source_filename": "media3-effect-1.11.2.pom"
         }
       ],
-      "version": "1.11.1"
+      "version": "1.11.2"
     },
     {
       "artifacts": [
         {
-          "filename": "media3-exoplayer-1.11.1.aar",
-          "sha256": "588592baec110837c33ce0c82bb76464203e6b0621177bbe5d88779001a6f1ed"
+          "filename": "media3-exoplayer-1.11.2.aar",
+          "sha256": "80f9c174ffd0fbdda8aa0078cd48c756a1954ec11b289a1e6fac41f6d02c8f17"
         }
       ],
       "group": "androidx.media3",
       "homepage": null,
-      "id": "androidx.media3:media3-exoplayer:1.11.1",
+      "id": "androidx.media3:media3-exoplayer:1.11.2",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3660,23 +3666,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/f540fd426f3ed2cf58792fad094052876817d764f88b2a072e530105dfe9d797.txt",
-          "sha256": "f540fd426f3ed2cf58792fad094052876817d764f88b2a072e530105dfe9d797",
-          "source_filename": "media3-exoplayer-1.11.1.pom"
+          "path": "licenses/android/poms/b7b8f46ea4842c8d91631ab6084d0031400d12ad8011cfc2d84d2c8902bcc6ec.txt",
+          "sha256": "b7b8f46ea4842c8d91631ab6084d0031400d12ad8011cfc2d84d2c8902bcc6ec",
+          "source_filename": "media3-exoplayer-1.11.2.pom"
         }
       ],
-      "version": "1.11.1"
+      "version": "1.11.2"
     },
     {
       "artifacts": [
         {
-          "filename": "media3-exoplayer-hls-1.11.1.aar",
+          "filename": "media3-exoplayer-hls-1.11.2.aar",
           "sha256": "bd7aeac8dc60b3ee926eddbe05e29f27dc53c81514cae3271b2edab693f34262"
         }
       ],
       "group": "androidx.media3",
       "homepage": null,
-      "id": "androidx.media3:media3-exoplayer-hls:1.11.1",
+      "id": "androidx.media3:media3-exoplayer-hls:1.11.2",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3697,23 +3703,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/b6f009ec8863fe6f6cbd70d80f331bb7737f13c1fa610fd4b385f9971c7d8b2b.txt",
-          "sha256": "b6f009ec8863fe6f6cbd70d80f331bb7737f13c1fa610fd4b385f9971c7d8b2b",
-          "source_filename": "media3-exoplayer-hls-1.11.1.pom"
+          "path": "licenses/android/poms/4bc87e9e8625564bbabef126717a0eea4eb95c76be4f47b3de18544730bb8594.txt",
+          "sha256": "4bc87e9e8625564bbabef126717a0eea4eb95c76be4f47b3de18544730bb8594",
+          "source_filename": "media3-exoplayer-hls-1.11.2.pom"
         }
       ],
-      "version": "1.11.1"
+      "version": "1.11.2"
     },
     {
       "artifacts": [
         {
-          "filename": "media3-extractor-1.11.1.aar",
+          "filename": "media3-extractor-1.11.2.aar",
           "sha256": "6b2d58d23a0c53425249d8b7c945600019d61a8b404c8fb8cd9ca860c5738508"
         }
       ],
       "group": "androidx.media3",
       "homepage": null,
-      "id": "androidx.media3:media3-extractor:1.11.1",
+      "id": "androidx.media3:media3-extractor:1.11.2",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3734,23 +3740,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/c8d99e648dbcb0197c6d85bd2dd10014fc8d2dd1ea2ea3e1fd51507bdfc0f500.txt",
-          "sha256": "c8d99e648dbcb0197c6d85bd2dd10014fc8d2dd1ea2ea3e1fd51507bdfc0f500",
-          "source_filename": "media3-extractor-1.11.1.pom"
+          "path": "licenses/android/poms/13eb6c82cf1a29ac7e50092b645d1ec8d0dc7a674846fb0990f48fdd09cddf72.txt",
+          "sha256": "13eb6c82cf1a29ac7e50092b645d1ec8d0dc7a674846fb0990f48fdd09cddf72",
+          "source_filename": "media3-extractor-1.11.2.pom"
         }
       ],
-      "version": "1.11.1"
+      "version": "1.11.2"
     },
     {
       "artifacts": [
         {
-          "filename": "media3-session-1.11.1.aar",
-          "sha256": "bc7a495f10fb9964ffc76c50b3aea7e65af249d1b667af6713945a8dc181577e"
+          "filename": "media3-session-1.11.2.aar",
+          "sha256": "dd542b8735a62cc1606f1dff31119cea3261bef0c7f45117f2436271fd65a327"
         }
       ],
       "group": "androidx.media3",
       "homepage": null,
-      "id": "androidx.media3:media3-session:1.11.1",
+      "id": "androidx.media3:media3-session:1.11.2",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3771,23 +3777,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/66dd3ce9f4b6efc0d240dc9fb771ebcb8dae6f74af926996698871166b39c2e4.txt",
-          "sha256": "66dd3ce9f4b6efc0d240dc9fb771ebcb8dae6f74af926996698871166b39c2e4",
-          "source_filename": "media3-session-1.11.1.pom"
+          "path": "licenses/android/poms/674fb101200537978d9bc14a1092b9ec56e9d67fe51b2b1680d6f3a9349237e3.txt",
+          "sha256": "674fb101200537978d9bc14a1092b9ec56e9d67fe51b2b1680d6f3a9349237e3",
+          "source_filename": "media3-session-1.11.2.pom"
         }
       ],
-      "version": "1.11.1"
+      "version": "1.11.2"
     },
     {
       "artifacts": [
         {
-          "filename": "media3-ui-1.11.1.aar",
+          "filename": "media3-ui-1.11.2.aar",
           "sha256": "bbd94f6d0e504931235d87275c3c5bf4f0a48e0008d8d12efc79f96fc8a3011f"
         }
       ],
       "group": "androidx.media3",
       "homepage": null,
-      "id": "androidx.media3:media3-ui:1.11.1",
+      "id": "androidx.media3:media3-ui:1.11.2",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3808,12 +3814,12 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/d8b304aa239e0d09ab8bc841e1eb37e4d26a28bf87cfed99279376e8eb20da30.txt",
-          "sha256": "d8b304aa239e0d09ab8bc841e1eb37e4d26a28bf87cfed99279376e8eb20da30",
-          "source_filename": "media3-ui-1.11.1.pom"
+          "path": "licenses/android/poms/40c55b2af454f7afdc703aaeb1c882386d15f4f878ad714e4121657a19a98077.txt",
+          "sha256": "40c55b2af454f7afdc703aaeb1c882386d15f4f878ad714e4121657a19a98077",
+          "source_filename": "media3-ui-1.11.2.pom"
         }
       ],
-      "version": "1.11.1"
+      "version": "1.11.2"
     },
     {
       "artifacts": [],
@@ -3972,13 +3978,13 @@
     {
       "artifacts": [
         {
-          "filename": "profileinstaller-1.4.0.aar",
-          "sha256": "d502141fcce902430f62b674c32aecd0f75262e7ee2cd15c74adb617cd13130a"
+          "filename": "profileinstaller-1.4.1.aar",
+          "sha256": "b519f9317ded1e2c1c2993038c0692e30da326ca99097d9331ff2d3a5861a428"
         }
       ],
       "group": "androidx.profileinstaller",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/profileinstaller#1.4.0",
-      "id": "androidx.profileinstaller:profileinstaller:1.4.0",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/profileinstaller#1.4.1",
+      "id": "androidx.profileinstaller:profileinstaller:1.4.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3989,7 +3995,7 @@
       "notices": [
         {
           "archive_entry": "META-INF/androidx/profileinstaller/profileinstaller/LICENSE.txt",
-          "artifact_filename": "profileinstaller-1.4.0.aar",
+          "artifact_filename": "profileinstaller-1.4.1.aar",
           "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
@@ -4006,12 +4012,12 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/d5fe39981a3b4b7c39585130da0bfc93835054c834a438d3e63e065e5f78be55.txt",
-          "sha256": "d5fe39981a3b4b7c39585130da0bfc93835054c834a438d3e63e065e5f78be55",
-          "source_filename": "profileinstaller-1.4.0.pom"
+          "path": "licenses/android/poms/6dde43827b40535e4053d1c52d4b227a411556c289e65400c9a1cc61e2b41ce3.txt",
+          "sha256": "6dde43827b40535e4053d1c52d4b227a411556c289e65400c9a1cc61e2b41ce3",
+          "source_filename": "profileinstaller-1.4.1.pom"
         }
       ],
-      "version": "1.4.0"
+      "version": "1.4.1"
     },
     {
       "artifacts": [
@@ -4818,13 +4824,13 @@
     {
       "artifacts": [
         {
-          "filename": "accompanist-drawablepainter-0.32.0.aar",
-          "sha256": "680d27950f91ba186aa14522ad019dad92c702248d110ebdd6c497734abd7da0"
+          "filename": "accompanist-drawablepainter-0.37.3.aar",
+          "sha256": "0453c4c54ec3ef13ae18b83300f1d2a078b1ca92d3a3781437516630e3b850df"
         }
       ],
       "group": "com.google.accompanist",
       "homepage": "https://github.com/google/accompanist/",
-      "id": "com.google.accompanist:accompanist-drawablepainter:0.32.0",
+      "id": "com.google.accompanist:accompanist-drawablepainter:0.37.3",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -4845,12 +4851,12 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/0d4ccb8dc432d7faecc302e2fb2c0a37435fce932a13c19694825074a365c631.txt",
-          "sha256": "0d4ccb8dc432d7faecc302e2fb2c0a37435fce932a13c19694825074a365c631",
-          "source_filename": "accompanist-drawablepainter-0.32.0.pom"
+          "path": "licenses/android/poms/6a66cfb00a281e84070172254913ef20a37f5b8411d22ebd04bc805a71e4d2df.txt",
+          "sha256": "6a66cfb00a281e84070172254913ef20a37f5b8411d22ebd04bc805a71e4d2df",
+          "source_filename": "accompanist-drawablepainter-0.37.3.pom"
         }
       ],
-      "version": "0.32.0"
+      "version": "0.37.3"
     },
     {
       "artifacts": [
@@ -5126,13 +5132,13 @@
     {
       "artifacts": [
         {
-          "filename": "core-3.5.4.jar",
-          "sha256": "71de5d89341b5fcf5dd89da7f44e84d825d0e084cdf3ec77c9abe26b0f0ceb13"
+          "filename": "core-3.6.0.jar",
+          "sha256": "79f35eddfe9d72b3a0c84324a712d6fd4c14263e34cff15cb2ab1f3fad6e5392"
         }
       ],
       "group": "com.google.zxing",
       "homepage": "https://github.com/zxing/zxing",
-      "id": "com.google.zxing:core:3.5.4",
+      "id": "com.google.zxing:core:3.6.0",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -5153,18 +5159,18 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/502c7368ae869f15428c020a2432eec9dde7436454f3edd1816e0d4b3d0609bf.txt",
-          "sha256": "502c7368ae869f15428c020a2432eec9dde7436454f3edd1816e0d4b3d0609bf",
-          "source_filename": "core-3.5.4.pom"
+          "path": "licenses/android/poms/a884255d5a202f953692cf7a9df34f617fdd434890b807e6b9d20b3bb1a81105.txt",
+          "sha256": "a884255d5a202f953692cf7a9df34f617fdd434890b807e6b9d20b3bb1a81105",
+          "source_filename": "core-3.6.0.pom"
         },
         {
           "parent_index": 1,
-          "path": "licenses/android/poms/9133f322d86101c5c478c08ea3d6734dc376423937ddab1aa2a06aae24fc85c9.txt",
-          "sha256": "9133f322d86101c5c478c08ea3d6734dc376423937ddab1aa2a06aae24fc85c9",
-          "source_filename": "zxing-parent-3.5.4.pom"
+          "path": "licenses/android/poms/8042c2adf93fa4e729798fedb444ec1c8bbf37a8054f6d6abb42e1fb86e091a1.txt",
+          "sha256": "8042c2adf93fa4e729798fedb444ec1c8bbf37a8054f6d6abb42e1fb86e091a1",
+          "source_filename": "zxing-parent-3.6.0.pom"
         }
       ],
-      "version": "3.5.4"
+      "version": "3.6.0"
     },
     {
       "artifacts": [],
@@ -5251,7 +5257,7 @@
       "artifacts": [],
       "group": "com.squareup.okio",
       "homepage": "https://github.com/lysine-dev/okio/",
-      "id": "com.squareup.okio:okio:3.18.1",
+      "id": "com.squareup.okio:okio:3.18.2",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -5272,23 +5278,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/3320a24236b2b43db1515b56587b18a8a1cdf238f4465e20e3e19e5f4fd10214.txt",
-          "sha256": "3320a24236b2b43db1515b56587b18a8a1cdf238f4465e20e3e19e5f4fd10214",
-          "source_filename": "okio-3.18.1.pom"
+          "path": "licenses/android/poms/d63868feb53befeae594494d329bfaabd58cd9c6f0818b1a1daab89ed204b786.txt",
+          "sha256": "d63868feb53befeae594494d329bfaabd58cd9c6f0818b1a1daab89ed204b786",
+          "source_filename": "okio-3.18.2.pom"
         }
       ],
-      "version": "3.18.1"
+      "version": "3.18.2"
     },
     {
       "artifacts": [
         {
-          "filename": "okio-jvm-3.18.1.jar",
-          "sha256": "b97b640557a650d15411f2be29aef558c4e422a83653cb18ba494311dbed18be"
+          "filename": "okio-jvm-3.18.2.jar",
+          "sha256": "681fed549d1d2c63710f42c9eab433d642c71af778babd67035c50f8c425aaff"
         }
       ],
       "group": "com.squareup.okio",
       "homepage": "https://github.com/lysine-dev/okio/",
-      "id": "com.squareup.okio:okio-jvm:3.18.1",
+      "id": "com.squareup.okio:okio-jvm:3.18.2",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -5309,23 +5315,18 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/6457712bf7dfdfa0d1b25a303600288c34a1ff8613d55c24c8c99bcc63301dd0.txt",
-          "sha256": "6457712bf7dfdfa0d1b25a303600288c34a1ff8613d55c24c8c99bcc63301dd0",
-          "source_filename": "okio-jvm-3.18.1.pom"
+          "path": "licenses/android/poms/94ef678c6c26f04c380a902951174f216bbae4d3f1bfc421e1830f9aac556d28.txt",
+          "sha256": "94ef678c6c26f04c380a902951174f216bbae4d3f1bfc421e1830f9aac556d28",
+          "source_filename": "okio-jvm-3.18.2.pom"
         }
       ],
-      "version": "3.18.1"
+      "version": "3.18.2"
     },
     {
-      "artifacts": [
-        {
-          "filename": "coil-2.7.0.aar",
-          "sha256": "6e8e46eb813c7290c5ae9954d43f3ffa022c0500096ed4585801a38262b3f851"
-        }
-      ],
-      "group": "io.coil-kt",
+      "artifacts": [],
+      "group": "io.coil-kt.coil3",
       "homepage": "https://github.com/coil-kt/coil",
-      "id": "io.coil-kt:coil:2.7.0",
+      "id": "io.coil-kt.coil3:coil:3.7.0",
       "licenses": [
         {
           "name": "The Apache License, Version 2.0",
@@ -5346,30 +5347,30 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/04e28a0d211ad75618ad11a440d9849456c52b74156d5166bd5459f315848e08.txt",
-          "sha256": "04e28a0d211ad75618ad11a440d9849456c52b74156d5166bd5459f315848e08",
-          "source_filename": "coil-2.7.0.pom"
+          "path": "licenses/android/poms/b8acc56d8fecc6c1ca7b648b7355d5bb5c616c3c51f89d84595d81572c9516c4.txt",
+          "sha256": "b8acc56d8fecc6c1ca7b648b7355d5bb5c616c3c51f89d84595d81572c9516c4",
+          "source_filename": "coil-3.7.0.pom"
         }
       ],
-      "version": "2.7.0"
+      "version": "3.7.0"
     },
     {
       "artifacts": [
         {
-          "filename": "coil-base-2.7.0.aar",
-          "sha256": "f45c1e118038266734321f54c3b84ce2d52b491bb00481134724ac33d3d5e2b2"
+          "filename": "coil.aar",
+          "sha256": "6b5620c7e40900c25a3ced6d470041b0ad5fe96410d877ef75de1e248af09968"
         }
       ],
-      "group": "io.coil-kt",
+      "group": "io.coil-kt.coil3",
       "homepage": "https://github.com/coil-kt/coil",
-      "id": "io.coil-kt:coil-base:2.7.0",
+      "id": "io.coil-kt.coil3:coil-android:3.7.0",
       "licenses": [
         {
           "name": "The Apache License, Version 2.0",
           "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
         }
       ],
-      "name": "coil-base",
+      "name": "coil-android",
       "notices": [
         {
           "path": "licenses/standard/Apache-2.0.txt",
@@ -5383,23 +5384,18 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/98d9e105a35b04a70c84704f8a97a236bb637afabdea5e2051b71a142a82c3c3.txt",
-          "sha256": "98d9e105a35b04a70c84704f8a97a236bb637afabdea5e2051b71a142a82c3c3",
-          "source_filename": "coil-base-2.7.0.pom"
+          "path": "licenses/android/poms/7b947fbe9db6aded5b41f4772e4950f5d6b74db4b31fe1de59edfbd5abb91365.txt",
+          "sha256": "7b947fbe9db6aded5b41f4772e4950f5d6b74db4b31fe1de59edfbd5abb91365",
+          "source_filename": "coil-android-3.7.0.pom"
         }
       ],
-      "version": "2.7.0"
+      "version": "3.7.0"
     },
     {
-      "artifacts": [
-        {
-          "filename": "coil-compose-2.7.0.aar",
-          "sha256": "8d2ead07c9c9a08696be52a03e689a4afe57d57610e7bf9f05fd88893ee76935"
-        }
-      ],
-      "group": "io.coil-kt",
+      "artifacts": [],
+      "group": "io.coil-kt.coil3",
       "homepage": "https://github.com/coil-kt/coil",
-      "id": "io.coil-kt:coil-compose:2.7.0",
+      "id": "io.coil-kt.coil3:coil-compose:3.7.0",
       "licenses": [
         {
           "name": "The Apache License, Version 2.0",
@@ -5420,30 +5416,30 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/d6bf67419cde7b0393fdae88ca3e65f586312255217b59f822ce17681ffddb1a.txt",
-          "sha256": "d6bf67419cde7b0393fdae88ca3e65f586312255217b59f822ce17681ffddb1a",
-          "source_filename": "coil-compose-2.7.0.pom"
+          "path": "licenses/android/poms/a8b3dd5557d5bc3e9ac814fb75dfac287eafd4d0f42e95682bc4d8c92ebbb728.txt",
+          "sha256": "a8b3dd5557d5bc3e9ac814fb75dfac287eafd4d0f42e95682bc4d8c92ebbb728",
+          "source_filename": "coil-compose-3.7.0.pom"
         }
       ],
-      "version": "2.7.0"
+      "version": "3.7.0"
     },
     {
       "artifacts": [
         {
-          "filename": "coil-compose-base-2.7.0.aar",
-          "sha256": "2885960db57beb8a7d521810386f48b98b2c21c0350bfd9d9e80d812d25b2eb1"
+          "filename": "coil-compose.aar",
+          "sha256": "b6f9eabb4c675f9c1dbfa9f86e08c12c6a7c97c8778c75d5aa9a9b208ae2838b"
         }
       ],
-      "group": "io.coil-kt",
+      "group": "io.coil-kt.coil3",
       "homepage": "https://github.com/coil-kt/coil",
-      "id": "io.coil-kt:coil-compose-base:2.7.0",
+      "id": "io.coil-kt.coil3:coil-compose-android:3.7.0",
       "licenses": [
         {
           "name": "The Apache License, Version 2.0",
           "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
         }
       ],
-      "name": "coil-compose-base",
+      "name": "coil-compose-android",
       "notices": [
         {
           "path": "licenses/standard/Apache-2.0.txt",
@@ -5457,12 +5453,288 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/cb603c20cef848e537a97e87386ad9dc7110ff6b42c449bf25f02f87470e73f9.txt",
-          "sha256": "cb603c20cef848e537a97e87386ad9dc7110ff6b42c449bf25f02f87470e73f9",
-          "source_filename": "coil-compose-base-2.7.0.pom"
+          "path": "licenses/android/poms/4ae133e907870dda132c688804336f54eedfaaea33e5e66d623031d250637652.txt",
+          "sha256": "4ae133e907870dda132c688804336f54eedfaaea33e5e66d623031d250637652",
+          "source_filename": "coil-compose-android-3.7.0.pom"
         }
       ],
-      "version": "2.7.0"
+      "version": "3.7.0"
+    },
+    {
+      "artifacts": [],
+      "group": "io.coil-kt.coil3",
+      "homepage": "https://github.com/coil-kt/coil",
+      "id": "io.coil-kt.coil3:coil-compose-core:3.7.0",
+      "licenses": [
+        {
+          "name": "The Apache License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "coil-compose-core",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/4e24dd5f28e6c929731799ddb9c38c2b5d19a50cdc279deee769ebac9b5106fc.txt",
+          "sha256": "4e24dd5f28e6c929731799ddb9c38c2b5d19a50cdc279deee769ebac9b5106fc",
+          "source_filename": "coil-compose-core-3.7.0.pom"
+        }
+      ],
+      "version": "3.7.0"
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "coil-compose-core.aar",
+          "sha256": "a4d44ff90f18d868c48472e0a7d9006c153efd8a4a62f3a4a5a9678135b036a2"
+        }
+      ],
+      "group": "io.coil-kt.coil3",
+      "homepage": "https://github.com/coil-kt/coil",
+      "id": "io.coil-kt.coil3:coil-compose-core-android:3.7.0",
+      "licenses": [
+        {
+          "name": "The Apache License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "coil-compose-core-android",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/530ad5b41a7817281af5d8ff99318b7d3c73ca10132edb64a8f65ae30ece46f8.txt",
+          "sha256": "530ad5b41a7817281af5d8ff99318b7d3c73ca10132edb64a8f65ae30ece46f8",
+          "source_filename": "coil-compose-core-android-3.7.0.pom"
+        }
+      ],
+      "version": "3.7.0"
+    },
+    {
+      "artifacts": [],
+      "group": "io.coil-kt.coil3",
+      "homepage": "https://github.com/coil-kt/coil",
+      "id": "io.coil-kt.coil3:coil-core:3.7.0",
+      "licenses": [
+        {
+          "name": "The Apache License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "coil-core",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/6f35ddd9db47f279c942a49830b3a59ff3601dacf4e8b54369720a685274aa45.txt",
+          "sha256": "6f35ddd9db47f279c942a49830b3a59ff3601dacf4e8b54369720a685274aa45",
+          "source_filename": "coil-core-3.7.0.pom"
+        }
+      ],
+      "version": "3.7.0"
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "coil-core.aar",
+          "sha256": "b0a03cf2ddde0e215b4a80bc4fc9b8e1ae4586de6c5dbf8b7d6333894ff8268a"
+        }
+      ],
+      "group": "io.coil-kt.coil3",
+      "homepage": "https://github.com/coil-kt/coil",
+      "id": "io.coil-kt.coil3:coil-core-android:3.7.0",
+      "licenses": [
+        {
+          "name": "The Apache License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "coil-core-android",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/bb08a43aa53fbf4fa9a1b03d5c2f55b20983e87dd700bcbc862dda95734dde8b.txt",
+          "sha256": "bb08a43aa53fbf4fa9a1b03d5c2f55b20983e87dd700bcbc862dda95734dde8b",
+          "source_filename": "coil-core-android-3.7.0.pom"
+        }
+      ],
+      "version": "3.7.0"
+    },
+    {
+      "artifacts": [],
+      "group": "io.coil-kt.coil3",
+      "homepage": "https://github.com/coil-kt/coil",
+      "id": "io.coil-kt.coil3:coil-network-core:3.7.0",
+      "licenses": [
+        {
+          "name": "The Apache License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "coil-network-core",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/20eea2e13ac9ee239dae473e80426c47b9136278105c02ad0b65f0ae6f70d606.txt",
+          "sha256": "20eea2e13ac9ee239dae473e80426c47b9136278105c02ad0b65f0ae6f70d606",
+          "source_filename": "coil-network-core-3.7.0.pom"
+        }
+      ],
+      "version": "3.7.0"
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "coil-network-core.aar",
+          "sha256": "c0e79e9d5bb09ade8250a5e84b232d942aeca528f33c5edece05c779e0b57845"
+        }
+      ],
+      "group": "io.coil-kt.coil3",
+      "homepage": "https://github.com/coil-kt/coil",
+      "id": "io.coil-kt.coil3:coil-network-core-android:3.7.0",
+      "licenses": [
+        {
+          "name": "The Apache License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "coil-network-core-android",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/ca4286617f60b5360b1002e64742b5eac6d2d075d66bb06ec81da7968bec062a.txt",
+          "sha256": "ca4286617f60b5360b1002e64742b5eac6d2d075d66bb06ec81da7968bec062a",
+          "source_filename": "coil-network-core-android-3.7.0.pom"
+        }
+      ],
+      "version": "3.7.0"
+    },
+    {
+      "artifacts": [],
+      "group": "io.coil-kt.coil3",
+      "homepage": "https://github.com/coil-kt/coil",
+      "id": "io.coil-kt.coil3:coil-network-okhttp:3.7.0",
+      "licenses": [
+        {
+          "name": "The Apache License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "coil-network-okhttp",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/607e47365e9a6be73d8ea15f590685193d169f89f7d8a22f6e55b9acfd03b352.txt",
+          "sha256": "607e47365e9a6be73d8ea15f590685193d169f89f7d8a22f6e55b9acfd03b352",
+          "source_filename": "coil-network-okhttp-3.7.0.pom"
+        }
+      ],
+      "version": "3.7.0"
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "coil-network-okhttp.aar",
+          "sha256": "ee67c4e6f2a2b1df22a92e5940b97aae869452d96a87403b012d97cf23de49ad"
+        }
+      ],
+      "group": "io.coil-kt.coil3",
+      "homepage": "https://github.com/coil-kt/coil",
+      "id": "io.coil-kt.coil3:coil-network-okhttp-android:3.7.0",
+      "licenses": [
+        {
+          "name": "The Apache License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "coil-network-okhttp-android",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/eb860653f998b54b903c00e0ce4d6d4dd021d46a0feec87a400e6522fd6aa0cd.txt",
+          "sha256": "eb860653f998b54b903c00e0ce4d6d4dd021d46a0feec87a400e6522fd6aa0cd",
+          "source_filename": "coil-network-okhttp-android-3.7.0.pom"
+        }
+      ],
+      "version": "3.7.0"
     },
     {
       "artifacts": [
@@ -5775,6 +6047,1066 @@
       "version": "23.0.0"
     },
     {
+      "artifacts": [],
+      "group": "org.jetbrains.androidx.lifecycle",
+      "homepage": "https://github.com/JetBrains/compose-jb",
+      "id": "org.jetbrains.androidx.lifecycle:lifecycle-common:2.9.6",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "lifecycle-common",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/d3252aef8b36f61da06090f84fe5114021820344ead1d640c37357a219185419.txt",
+          "sha256": "d3252aef8b36f61da06090f84fe5114021820344ead1d640c37357a219185419",
+          "source_filename": "lifecycle-common-2.9.6.pom"
+        }
+      ],
+      "version": "2.9.6"
+    },
+    {
+      "artifacts": [],
+      "group": "org.jetbrains.androidx.lifecycle",
+      "homepage": "https://github.com/JetBrains/compose-jb",
+      "id": "org.jetbrains.androidx.lifecycle:lifecycle-runtime:2.9.6",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "lifecycle-runtime",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/f23bbc760a8ba9edf1af881b63b87ce0b71430597c0e12ed5eaf582760d38e7c.txt",
+          "sha256": "f23bbc760a8ba9edf1af881b63b87ce0b71430597c0e12ed5eaf582760d38e7c",
+          "source_filename": "lifecycle-runtime-2.9.6.pom"
+        }
+      ],
+      "version": "2.9.6"
+    },
+    {
+      "artifacts": [],
+      "group": "org.jetbrains.androidx.lifecycle",
+      "homepage": "https://github.com/JetBrains/compose-jb",
+      "id": "org.jetbrains.androidx.lifecycle:lifecycle-runtime-compose:2.9.6",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "lifecycle-runtime-compose",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/3858c3b0ad20b078686da9078ad164ecc6c5e58f3096f2d2e6fa66ce73c783df.txt",
+          "sha256": "3858c3b0ad20b078686da9078ad164ecc6c5e58f3096f2d2e6fa66ce73c783df",
+          "source_filename": "lifecycle-runtime-compose-2.9.6.pom"
+        }
+      ],
+      "version": "2.9.6"
+    },
+    {
+      "artifacts": [],
+      "group": "org.jetbrains.androidx.savedstate",
+      "homepage": "https://github.com/JetBrains/compose-jb",
+      "id": "org.jetbrains.androidx.savedstate:savedstate:1.3.6",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "savedstate",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/fb4d7f515d053b343d1be8006a8e04870dd215b8b52fcf7f0c9bc8bfeed680c6.txt",
+          "sha256": "fb4d7f515d053b343d1be8006a8e04870dd215b8b52fcf7f0c9bc8bfeed680c6",
+          "source_filename": "savedstate-1.3.6.pom"
+        }
+      ],
+      "version": "1.3.6"
+    },
+    {
+      "artifacts": [],
+      "group": "org.jetbrains.androidx.savedstate",
+      "homepage": "https://github.com/JetBrains/compose-jb",
+      "id": "org.jetbrains.androidx.savedstate:savedstate-compose:1.3.6",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "savedstate-compose",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/b94792346c32d23f4c77551895f8bcd1149bb5b80fba7731bbad2aa11d3bcc87.txt",
+          "sha256": "b94792346c32d23f4c77551895f8bcd1149bb5b80fba7731bbad2aa11d3bcc87",
+          "source_filename": "savedstate-compose-1.3.6.pom"
+        }
+      ],
+      "version": "1.3.6"
+    },
+    {
+      "artifacts": [],
+      "group": "org.jetbrains.compose.animation",
+      "homepage": "https://github.com/JetBrains/compose-multiplatform",
+      "id": "org.jetbrains.compose.animation:animation:1.13.0",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "animation",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/13078b704d6a9cb53fb88b7d5bdd549b8432f50a8e32e22121573a6635651ad8.txt",
+          "sha256": "13078b704d6a9cb53fb88b7d5bdd549b8432f50a8e32e22121573a6635651ad8",
+          "source_filename": "animation-1.13.0.pom"
+        }
+      ],
+      "version": "1.13.0"
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "animation.aar",
+          "sha256": "0642aff4e12eb2a7ab97f6e69d1378b0e62c8e9805b40c2461b902210ed0ee5b"
+        }
+      ],
+      "group": "org.jetbrains.compose.animation",
+      "homepage": "https://github.com/JetBrains/compose-multiplatform",
+      "id": "org.jetbrains.compose.animation:animation-android:1.13.0",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "animation-android",
+      "notices": [
+        {
+          "archive_entry": "META-INF/org/jetbrains/compose/animation/animation/LICENSE.txt",
+          "artifact_filename": "animation.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
+          "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
+        },
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/7d578f0d8fb817e4c4494f08aadfe57a2123557453bef2dc6102eafede7db1cc.txt",
+          "sha256": "7d578f0d8fb817e4c4494f08aadfe57a2123557453bef2dc6102eafede7db1cc",
+          "source_filename": "animation-android-1.13.0.pom"
+        }
+      ],
+      "version": "1.13.0"
+    },
+    {
+      "artifacts": [],
+      "group": "org.jetbrains.compose.animation",
+      "homepage": "https://github.com/JetBrains/compose-multiplatform",
+      "id": "org.jetbrains.compose.animation:animation-core:1.13.0",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "animation-core",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/1d56a4f1cac38576e27a7ad9fab5abf40ee8c3ca74aff2c98f4dbccad20e9cab.txt",
+          "sha256": "1d56a4f1cac38576e27a7ad9fab5abf40ee8c3ca74aff2c98f4dbccad20e9cab",
+          "source_filename": "animation-core-1.13.0.pom"
+        }
+      ],
+      "version": "1.13.0"
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "animation-core.aar",
+          "sha256": "b82d7323d6565beb83750313ef84c08cb4a722bc84f5eff07c404dff97c1cd39"
+        }
+      ],
+      "group": "org.jetbrains.compose.animation",
+      "homepage": "https://github.com/JetBrains/compose-multiplatform",
+      "id": "org.jetbrains.compose.animation:animation-core-android:1.13.0",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "animation-core-android",
+      "notices": [
+        {
+          "archive_entry": "META-INF/org/jetbrains/compose/animation/animation-core/LICENSE.txt",
+          "artifact_filename": "animation-core.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
+          "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
+        },
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/62dffd88f57e7b4b6bbca4bdf5c10c648bb7413c5f409d7d81347fc7c75e3895.txt",
+          "sha256": "62dffd88f57e7b4b6bbca4bdf5c10c648bb7413c5f409d7d81347fc7c75e3895",
+          "source_filename": "animation-core-android-1.13.0.pom"
+        }
+      ],
+      "version": "1.13.0"
+    },
+    {
+      "artifacts": [],
+      "group": "org.jetbrains.compose.foundation",
+      "homepage": "https://github.com/JetBrains/compose-multiplatform",
+      "id": "org.jetbrains.compose.foundation:foundation:1.13.0",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "foundation",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/abef5ab5689a6feb94d31228c2925d52b5cf32955181d5bbcd0f3519bd343692.txt",
+          "sha256": "abef5ab5689a6feb94d31228c2925d52b5cf32955181d5bbcd0f3519bd343692",
+          "source_filename": "foundation-1.13.0.pom"
+        }
+      ],
+      "version": "1.13.0"
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "foundation.aar",
+          "sha256": "3be773458cf5c7a4ce250d0b455eac96b1b147d9baa3a06f3345db9702e28baf"
+        }
+      ],
+      "group": "org.jetbrains.compose.foundation",
+      "homepage": "https://github.com/JetBrains/compose-multiplatform",
+      "id": "org.jetbrains.compose.foundation:foundation-android:1.13.0",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "foundation-android",
+      "notices": [
+        {
+          "archive_entry": "META-INF/org/jetbrains/compose/foundation/foundation/LICENSE.txt",
+          "artifact_filename": "foundation.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
+          "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
+        },
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/3199067e0dc2328d427dcd503761c2ff632656dcc80b8fab30a0546a1dc81890.txt",
+          "sha256": "3199067e0dc2328d427dcd503761c2ff632656dcc80b8fab30a0546a1dc81890",
+          "source_filename": "foundation-android-1.13.0.pom"
+        }
+      ],
+      "version": "1.13.0"
+    },
+    {
+      "artifacts": [],
+      "group": "org.jetbrains.compose.foundation",
+      "homepage": "https://github.com/JetBrains/compose-multiplatform",
+      "id": "org.jetbrains.compose.foundation:foundation-layout:1.13.0",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "foundation-layout",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/97a7f579044d40fde678a035d160ec3c80bc185396e7e6dca0df8caa0c8ec69d.txt",
+          "sha256": "97a7f579044d40fde678a035d160ec3c80bc185396e7e6dca0df8caa0c8ec69d",
+          "source_filename": "foundation-layout-1.13.0.pom"
+        }
+      ],
+      "version": "1.13.0"
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "foundation-layout.aar",
+          "sha256": "ae2301283de4093d4e889291a24041421323508800d8520c3fd4dbbc3268590f"
+        }
+      ],
+      "group": "org.jetbrains.compose.foundation",
+      "homepage": "https://github.com/JetBrains/compose-multiplatform",
+      "id": "org.jetbrains.compose.foundation:foundation-layout-android:1.13.0",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "foundation-layout-android",
+      "notices": [
+        {
+          "archive_entry": "META-INF/org/jetbrains/compose/foundation/foundation-layout/LICENSE.txt",
+          "artifact_filename": "foundation-layout.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
+          "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
+        },
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/572611d54e240cc77099aef56b0ca51f2ab4979d42278af6a906a89fe70d5688.txt",
+          "sha256": "572611d54e240cc77099aef56b0ca51f2ab4979d42278af6a906a89fe70d5688",
+          "source_filename": "foundation-layout-android-1.13.0.pom"
+        }
+      ],
+      "version": "1.13.0"
+    },
+    {
+      "artifacts": [],
+      "group": "org.jetbrains.compose.runtime",
+      "homepage": "https://github.com/JetBrains/compose-multiplatform",
+      "id": "org.jetbrains.compose.runtime:runtime:1.13.0",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "runtime",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/6c8be097c2a9efa966591f438306c8b8fbcdb6d7a905564928b0f51aeb14753f.txt",
+          "sha256": "6c8be097c2a9efa966591f438306c8b8fbcdb6d7a905564928b0f51aeb14753f",
+          "source_filename": "runtime-1.13.0.pom"
+        }
+      ],
+      "version": "1.13.0"
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "runtime.aar",
+          "sha256": "296fbd792a4c8f16af530c835a02f18fd3dac978fa04224dd1865caf4bc7c3bb"
+        }
+      ],
+      "group": "org.jetbrains.compose.runtime",
+      "homepage": "https://github.com/JetBrains/compose-multiplatform",
+      "id": "org.jetbrains.compose.runtime:runtime-android:1.13.0",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "runtime-android",
+      "notices": [
+        {
+          "archive_entry": "META-INF/org/jetbrains/compose/runtime/runtime/LICENSE.txt",
+          "artifact_filename": "runtime.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
+          "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
+        },
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/5ef4bfce5478da1a116371a3c91586f8f5dd95598f7595eea0854f88cef0efd6.txt",
+          "sha256": "5ef4bfce5478da1a116371a3c91586f8f5dd95598f7595eea0854f88cef0efd6",
+          "source_filename": "runtime-android-1.13.0.pom"
+        }
+      ],
+      "version": "1.13.0"
+    },
+    {
+      "artifacts": [],
+      "group": "org.jetbrains.compose.runtime",
+      "homepage": "https://github.com/JetBrains/compose-multiplatform",
+      "id": "org.jetbrains.compose.runtime:runtime-saveable:1.13.0",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "runtime-saveable",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/f0315be6289e7e0348dd8b59d341170a253a3bce31a25ab45b4c4f77a261e348.txt",
+          "sha256": "f0315be6289e7e0348dd8b59d341170a253a3bce31a25ab45b4c4f77a261e348",
+          "source_filename": "runtime-saveable-1.13.0.pom"
+        }
+      ],
+      "version": "1.13.0"
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "runtime-saveable.aar",
+          "sha256": "8ebe7274b0e28fa3ef7ba293193b793422f988b652d4452a577f91dfc16c452e"
+        }
+      ],
+      "group": "org.jetbrains.compose.runtime",
+      "homepage": "https://github.com/JetBrains/compose-multiplatform",
+      "id": "org.jetbrains.compose.runtime:runtime-saveable-android:1.13.0",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "runtime-saveable-android",
+      "notices": [
+        {
+          "archive_entry": "META-INF/org/jetbrains/compose/runtime/runtime-saveable/LICENSE.txt",
+          "artifact_filename": "runtime-saveable.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
+          "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
+        },
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/18009210cbe1d2b190a7835f03da271ebce90703f8ad443e001de6671ece4fcb.txt",
+          "sha256": "18009210cbe1d2b190a7835f03da271ebce90703f8ad443e001de6671ece4fcb",
+          "source_filename": "runtime-saveable-android-1.13.0.pom"
+        }
+      ],
+      "version": "1.13.0"
+    },
+    {
+      "artifacts": [],
+      "group": "org.jetbrains.compose.ui",
+      "homepage": "https://github.com/JetBrains/compose-multiplatform",
+      "id": "org.jetbrains.compose.ui:ui:1.13.0",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "ui",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/2d9000607b67fa35f79d8f37454bd3ef5874d4b5141087169fd05691777ed948.txt",
+          "sha256": "2d9000607b67fa35f79d8f37454bd3ef5874d4b5141087169fd05691777ed948",
+          "source_filename": "ui-1.13.0.pom"
+        }
+      ],
+      "version": "1.13.0"
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "ui.aar",
+          "sha256": "38bc9f09a0a5a07185cfec005327c6b19dd0099baed60a8f8d6fca739a6f8416"
+        }
+      ],
+      "group": "org.jetbrains.compose.ui",
+      "homepage": "https://github.com/JetBrains/compose-multiplatform",
+      "id": "org.jetbrains.compose.ui:ui-android:1.13.0",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "ui-android",
+      "notices": [
+        {
+          "archive_entry": "META-INF/org/jetbrains/compose/ui/ui/LICENSE.txt",
+          "artifact_filename": "ui.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
+          "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
+        },
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/f5c503d74928306c75c14b50aad684a391c523708ac572ec53e3098bb317bbbe.txt",
+          "sha256": "f5c503d74928306c75c14b50aad684a391c523708ac572ec53e3098bb317bbbe",
+          "source_filename": "ui-android-1.13.0.pom"
+        }
+      ],
+      "version": "1.13.0"
+    },
+    {
+      "artifacts": [],
+      "group": "org.jetbrains.compose.ui",
+      "homepage": "https://github.com/JetBrains/compose-multiplatform",
+      "id": "org.jetbrains.compose.ui:ui-geometry:1.13.0",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "ui-geometry",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/940c07b2643d5eb514e167d7c841454cf707558b87047337b66e0ab165cdc9f3.txt",
+          "sha256": "940c07b2643d5eb514e167d7c841454cf707558b87047337b66e0ab165cdc9f3",
+          "source_filename": "ui-geometry-1.13.0.pom"
+        }
+      ],
+      "version": "1.13.0"
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "ui-geometry.aar",
+          "sha256": "2a561476e922837494395814b18087c30439e6fbeb8ea4f1e93fd82e102790ea"
+        }
+      ],
+      "group": "org.jetbrains.compose.ui",
+      "homepage": "https://github.com/JetBrains/compose-multiplatform",
+      "id": "org.jetbrains.compose.ui:ui-geometry-android:1.13.0",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "ui-geometry-android",
+      "notices": [
+        {
+          "archive_entry": "META-INF/org/jetbrains/compose/ui/ui-geometry/LICENSE.txt",
+          "artifact_filename": "ui-geometry.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
+          "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
+        },
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/2b7a7f83165dbd2e6e0073f3bc76a0ffbcc36d9545d09175c3d8fb2fe1b72ac0.txt",
+          "sha256": "2b7a7f83165dbd2e6e0073f3bc76a0ffbcc36d9545d09175c3d8fb2fe1b72ac0",
+          "source_filename": "ui-geometry-android-1.13.0.pom"
+        }
+      ],
+      "version": "1.13.0"
+    },
+    {
+      "artifacts": [],
+      "group": "org.jetbrains.compose.ui",
+      "homepage": "https://github.com/JetBrains/compose-multiplatform",
+      "id": "org.jetbrains.compose.ui:ui-graphics:1.13.0",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "ui-graphics",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/f73fb6bf3332014d8c4633779fbe6ef4cd6c47f59c389ed049923710143b33ed.txt",
+          "sha256": "f73fb6bf3332014d8c4633779fbe6ef4cd6c47f59c389ed049923710143b33ed",
+          "source_filename": "ui-graphics-1.13.0.pom"
+        }
+      ],
+      "version": "1.13.0"
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "ui-graphics.aar",
+          "sha256": "ba509d329aefb685ebf42e9c2292a998ed43b18049bc7ce084671ae55da51ca4"
+        }
+      ],
+      "group": "org.jetbrains.compose.ui",
+      "homepage": "https://github.com/JetBrains/compose-multiplatform",
+      "id": "org.jetbrains.compose.ui:ui-graphics-android:1.13.0",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "ui-graphics-android",
+      "notices": [
+        {
+          "archive_entry": "META-INF/org/jetbrains/compose/ui/ui-graphics/LICENSE.txt",
+          "artifact_filename": "ui-graphics.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
+          "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
+        },
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/be9d32b94aba4bc3ae4837c72031f836674b6a41d2c014297e561a84f47acc1f.txt",
+          "sha256": "be9d32b94aba4bc3ae4837c72031f836674b6a41d2c014297e561a84f47acc1f",
+          "source_filename": "ui-graphics-android-1.13.0.pom"
+        }
+      ],
+      "version": "1.13.0"
+    },
+    {
+      "artifacts": [],
+      "group": "org.jetbrains.compose.ui",
+      "homepage": "https://github.com/JetBrains/compose-multiplatform",
+      "id": "org.jetbrains.compose.ui:ui-text:1.13.0",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "ui-text",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/8604b8351a621b6e5a2cf5540c50a5b54b12d8709d61034c0f3b7554ea9382d2.txt",
+          "sha256": "8604b8351a621b6e5a2cf5540c50a5b54b12d8709d61034c0f3b7554ea9382d2",
+          "source_filename": "ui-text-1.13.0.pom"
+        }
+      ],
+      "version": "1.13.0"
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "ui-text.aar",
+          "sha256": "bc5e32ea3fde2e0a7c2d0ab516fa965fc351cdebaf7119f219cb3b34797cf40d"
+        }
+      ],
+      "group": "org.jetbrains.compose.ui",
+      "homepage": "https://github.com/JetBrains/compose-multiplatform",
+      "id": "org.jetbrains.compose.ui:ui-text-android:1.13.0",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "ui-text-android",
+      "notices": [
+        {
+          "archive_entry": "META-INF/org/jetbrains/compose/ui/ui-text/LICENSE.txt",
+          "artifact_filename": "ui-text.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
+          "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
+        },
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/549588db4c9c0b4b237035a3e10fb0d1fa3f854f6847b977ea69f2438def6d19.txt",
+          "sha256": "549588db4c9c0b4b237035a3e10fb0d1fa3f854f6847b977ea69f2438def6d19",
+          "source_filename": "ui-text-android-1.13.0.pom"
+        }
+      ],
+      "version": "1.13.0"
+    },
+    {
+      "artifacts": [],
+      "group": "org.jetbrains.compose.ui",
+      "homepage": "https://github.com/JetBrains/compose-multiplatform",
+      "id": "org.jetbrains.compose.ui:ui-unit:1.13.0",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "ui-unit",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/9c26ebcda1e4df3fca8004564aa7a01b15098179fd319b94e33220171a9098a2.txt",
+          "sha256": "9c26ebcda1e4df3fca8004564aa7a01b15098179fd319b94e33220171a9098a2",
+          "source_filename": "ui-unit-1.13.0.pom"
+        }
+      ],
+      "version": "1.13.0"
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "ui-unit.aar",
+          "sha256": "8d1add3b57449d0bf23a2a329a8f814ffc8bf18ec34b09ad35678da7d6851294"
+        }
+      ],
+      "group": "org.jetbrains.compose.ui",
+      "homepage": "https://github.com/JetBrains/compose-multiplatform",
+      "id": "org.jetbrains.compose.ui:ui-unit-android:1.13.0",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "ui-unit-android",
+      "notices": [
+        {
+          "archive_entry": "META-INF/org/jetbrains/compose/ui/ui-unit/LICENSE.txt",
+          "artifact_filename": "ui-unit.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
+          "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
+        },
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/1b3be9cbc4428136aa71c7bcfa842d5879dcce5695f04e466fd74eeef5ca2485.txt",
+          "sha256": "1b3be9cbc4428136aa71c7bcfa842d5879dcce5695f04e466fd74eeef5ca2485",
+          "source_filename": "ui-unit-android-1.13.0.pom"
+        }
+      ],
+      "version": "1.13.0"
+    },
+    {
+      "artifacts": [],
+      "group": "org.jetbrains.compose.ui",
+      "homepage": "https://github.com/JetBrains/compose-multiplatform",
+      "id": "org.jetbrains.compose.ui:ui-util:1.13.0",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "ui-util",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/6d4b1ead639309f4571d3a62718bbdb9793bebd0a5a265f616f4a685a78bd464.txt",
+          "sha256": "6d4b1ead639309f4571d3a62718bbdb9793bebd0a5a265f616f4a685a78bd464",
+          "source_filename": "ui-util-1.13.0.pom"
+        }
+      ],
+      "version": "1.13.0"
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "ui-util.aar",
+          "sha256": "7718689d929fe6dd724897a58cf0bb4db87032423bb08b35497db097979fd20f"
+        }
+      ],
+      "group": "org.jetbrains.compose.ui",
+      "homepage": "https://github.com/JetBrains/compose-multiplatform",
+      "id": "org.jetbrains.compose.ui:ui-util-android:1.13.0",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "ui-util-android",
+      "notices": [
+        {
+          "archive_entry": "META-INF/org/jetbrains/compose/ui/ui-util/LICENSE.txt",
+          "artifact_filename": "ui-util.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
+          "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
+        },
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/c14cf510f52fcea12e30ee6ed4e52c844d5e90f406d4051369c75e9f9bbca76e.txt",
+          "sha256": "c14cf510f52fcea12e30ee6ed4e52c844d5e90f406d4051369c75e9f9bbca76e",
+          "source_filename": "ui-util-android-1.13.0.pom"
+        }
+      ],
+      "version": "1.13.0"
+    },
+    {
       "artifacts": [
         {
           "filename": "kotlin-stdlib-2.5.0.jar",
@@ -5843,80 +7175,6 @@
         }
       ],
       "version": "2.5.0"
-    },
-    {
-      "artifacts": [
-        {
-          "filename": "kotlin-stdlib-jdk7-1.9.0.jar",
-          "sha256": "b7979a7aac94055f0d9f1fd3b47ce5ffe1cb6032a842ba9fbe7186f085289178"
-        }
-      ],
-      "group": "org.jetbrains.kotlin",
-      "homepage": "https://kotlinlang.org/",
-      "id": "org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.9.0",
-      "licenses": [
-        {
-          "name": "The Apache License, Version 2.0",
-          "url": "http://www.apache.org/licenses/LICENSE-2.0.txt"
-        }
-      ],
-      "name": "kotlin-stdlib-jdk7",
-      "notices": [
-        {
-          "path": "licenses/standard/Apache-2.0.txt",
-          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
-        }
-      ],
-      "scopes": [
-        "debugUnitTestRuntimeClasspath",
-        "releaseRuntimeClasspath"
-      ],
-      "source_metadata": [
-        {
-          "parent_index": 0,
-          "path": "licenses/android/poms/c11074f0c898a98b863c614471d438d3df92a1ec3382a6e37f935d7d71954b5a.txt",
-          "sha256": "c11074f0c898a98b863c614471d438d3df92a1ec3382a6e37f935d7d71954b5a",
-          "source_filename": "kotlin-stdlib-jdk7-1.9.0.pom"
-        }
-      ],
-      "version": "1.9.0"
-    },
-    {
-      "artifacts": [
-        {
-          "filename": "kotlin-stdlib-jdk8-1.9.0.jar",
-          "sha256": "a59fa24fdf1ffb594baecdbf0fd10010f977cea10236d487fe3464977a7377fa"
-        }
-      ],
-      "group": "org.jetbrains.kotlin",
-      "homepage": "https://kotlinlang.org/",
-      "id": "org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.9.0",
-      "licenses": [
-        {
-          "name": "The Apache License, Version 2.0",
-          "url": "http://www.apache.org/licenses/LICENSE-2.0.txt"
-        }
-      ],
-      "name": "kotlin-stdlib-jdk8",
-      "notices": [
-        {
-          "path": "licenses/standard/Apache-2.0.txt",
-          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
-        }
-      ],
-      "scopes": [
-        "debugUnitTestRuntimeClasspath",
-        "releaseRuntimeClasspath"
-      ],
-      "source_metadata": [
-        {
-          "parent_index": 0,
-          "path": "licenses/android/poms/64d598dd88e250466731e20304ab6f06cbbbbab7ee322b4703b6b59f881c4f92.txt",
-          "sha256": "64d598dd88e250466731e20304ab6f06cbbbbab7ee322b4703b6b59f881c4f92",
-          "source_filename": "kotlin-stdlib-jdk8-1.9.0.pom"
-        }
-      ],
-      "version": "1.9.0"
     },
     {
       "artifacts": [

@@ -545,7 +545,7 @@ impl PlexClient {
         self.metadata_route(server).await.map(|route| route.base)
     }
 
-    async fn cached_route(&self, server: &ServerConnection, scope: RouteScope) -> Option<String> {
+    fn route_key(server: &ServerConnection, scope: RouteScope) -> String {
         // Keep manual routes and linked metadata separate from HTTPS writes,
         // even if the same server ID and credentials are reused.
         let mut key = plex_connection_key(server);
@@ -555,7 +555,11 @@ impl PlexClient {
             RouteScope::LinkedProxyWrite => key.insert_str(0, "trusted-write:"),
             RouteScope::LinkedWrite => key.insert_str(0, "direct-write:"),
         }
-        let slot = self.connections.get(key);
+        key
+    }
+
+    async fn cached_route(&self, server: &ServerConnection, scope: RouteScope) -> Option<String> {
+        let slot = self.connections.get(Self::route_key(server, scope));
         let mut connection = slot.lock().await;
         if let Some((checked, url)) = connection.as_ref()
             && checked.elapsed() < freshness(url)
@@ -925,9 +929,8 @@ impl PlexClient {
     }
 
     pub async fn get_hubs(&self, server: &ServerConnection) -> Result<Vec<Hub>> {
-        let (json, resolved) = self
-            .get_json_with_server(server, "/hubs?excludeFields=summary&count=24")
-            .await?;
+        // The mobile featured row uses these synopses without fetching each item's details.
+        let (json, resolved) = self.get_json_with_server(server, "/hubs?count=24").await?;
         let mut hubs = Vec::new();
         for h in plex_container_rows(json, "Hub")? {
             let hub_key = h["hubKey"].as_str().unwrap_or("").to_string();
@@ -1076,6 +1079,13 @@ impl PlexClient {
         child_count: Option<i32>,
     ) -> Result<Vec<MediaItem>> {
         use crate::services::library::{MissingTotal, PlaylistPage, collect_declared_items};
+        let all_episodes = match parent {
+            MediaType::Show => path
+                .strip_suffix("/children")
+                .map(|show| format!("{show}/allLeaves")),
+            _ => None,
+        };
+        let all_episodes = all_episodes.as_deref();
         let unpaged_ids = &tokio::sync::Mutex::new(None::<Vec<String>>);
         collect_declared_items(
             MissingTotal::ContinueUntilEmpty,
@@ -1086,7 +1096,7 @@ impl PlexClient {
                     format!("{path}?X-Plex-Container-Start={offset}&X-Plex-Container-Size={limit}")
                 };
                 let (json, resolved) = self.get_json_with_server(server, &path).await?;
-                let mut page = plex_library_page(&resolved, &json, offset)?;
+                let mut page = plex_item_page(&resolved, &json, offset, all_episodes)?;
                 // Some Plex TV endpoints ignore range requests and repeat the
                 // entire list. Only recognize an exact first-page replay when
                 // neither response advertises paging or a larger parent count.
@@ -1162,6 +1172,53 @@ impl PlexClient {
         self.get_detail_with_options(server, item_id, 0, false)
             .await
             .map(|(detail, _, _)| detail)
+    }
+
+    /// Season navigation needs the complete child list, but not related hubs or extras.
+    pub(crate) async fn series_overview(
+        &self,
+        server: &ServerConnection,
+        item_id: &str,
+    ) -> Result<MediaDetail> {
+        let read = || async {
+            self.get_detail_with_options(server, item_id, 0, true)
+                .await
+                .map(|(detail, _, _)| detail)
+        };
+        let member = self.route_member(server)?;
+        let load = async {
+            match tokio::time::timeout(Duration::from_secs(5), read()).await {
+                Err(_) | Ok(Err(CinlumError::Network { .. })) => {}
+                Ok(result) => return result,
+            }
+            // A failed probe is cached for a second and a dead connection can
+            // still have a positive entry. Recheck only this registration's
+            // metadata route, once, through the usual identity and link checks.
+            let failed_at = Instant::now();
+            if !self.route_link_current(server, member.as_deref()) {
+                return Err(CinlumError::Network {
+                    message: "Plex connection changed. Refresh the server and try again.".into(),
+                });
+            }
+            let scope = if member.is_some() {
+                RouteScope::LinkedMetadata
+            } else {
+                RouteScope::Manual
+            };
+            {
+                let slot = self.connections.get(Self::route_key(server, scope));
+                let mut cached = slot.lock().await;
+                if cached.as_ref().is_some_and(|(at, _)| *at <= failed_at) {
+                    *cached = None;
+                }
+            }
+            read().await
+        };
+        tokio::time::timeout(Duration::from_secs(12), load)
+            .await
+            .map_err(|_| CinlumError::Network {
+                message: "The server did not respond in time. Please try again.".into(),
+            })?
     }
 
     pub async fn get_playback_detail(
@@ -2900,6 +2957,12 @@ pub(crate) fn parse_plex_item(server: &ServerConnection, v: &Value) -> MediaItem
         }
     }
 
+    let artwork = |role: &str| {
+        v["Image"].as_array()?.iter().find_map(|image| {
+            let path = image["url"].as_str()?;
+            (image["type"] == role && path.starts_with("/library/metadata/")).then_some(path)
+        })
+    };
     let first_media = v["Media"].as_array().and_then(|a| a.first());
     let badges = MediaBadges {
         resolution: first_media
@@ -3018,7 +3081,13 @@ pub(crate) fn parse_plex_item(server: &ServerConnection, v: &Value) -> MediaItem
                 .or_else(|| v["parentArt"].as_str())
                 .or_else(|| v["grandparentArt"].as_str()),
         ),
-        clear_logo_url: None,
+        square_art_url: PlexClient::image_url_sized(
+            server,
+            artwork("backgroundSquare"),
+            1280,
+            1280,
+        ),
+        clear_logo_url: PlexClient::image_url_sized(server, artwork("clearLogo"), 800, 320),
         parent_id: v["parentRatingKey"].as_str().map(|s| s.to_string()),
         parent_title: v["parentTitle"].as_str().map(|s| s.to_string()),
         grandparent_id: v["grandparentRatingKey"].as_str().map(|s| s.to_string()),
@@ -3231,6 +3300,15 @@ fn plex_library_page(
     json: &Value,
     requested_offset: i32,
 ) -> Result<LibraryPage> {
+    plex_item_page(server, json, requested_offset, None)
+}
+
+fn plex_item_page(
+    server: &ServerConnection,
+    json: &Value,
+    requested_offset: i32,
+    all_episodes: Option<&str>,
+) -> Result<LibraryPage> {
     let invalid = || CinlumError::Protocol {
         message: "Invalid Plex library container.".into(),
     };
@@ -3254,21 +3332,26 @@ fn plex_library_page(
     };
     let directories = rows("Directory")?;
     let metadata = rows("Metadata")?;
-    let returned = (directories.len() + metadata.len()) as u64;
+    // Plex includes the show's "All episodes" directory in size, but not
+    // in childCount, totalSize or range offsets. It can recur on every page.
+    let raw_count = (directories.len() + metadata.len()) as u64;
+    let directories = directories
+        .iter()
+        .filter(|row| all_episodes.is_none_or(|key| row["key"].as_str() != Some(key)));
+    let returned = (directories.clone().count() + metadata.len()) as u64;
     let offset = u64::try_from(requested_offset).map_err(|_| invalid())?;
     if (!container.contains_key("Directory")
         && !container.contains_key("Metadata")
         && size.is_none()
         && total.is_none())
         || count("offset")?.is_some_and(|start| start != offset)
-        || size.is_some_and(|size| size != returned)
+        || size.is_some_and(|size| size != raw_count)
         || total.is_some_and(|total| total.saturating_sub(offset) < returned)
         || (returned == 0 && total.unwrap_or(0) > offset)
     {
         return Err(invalid());
     }
     let items = directories
-        .iter()
         .chain(metadata)
         .map(|row| {
             let item = parse_plex_item(server, row);
@@ -3680,6 +3763,34 @@ mod detail_loading_tests {
             is_online: true,
             profile_id: "p".into(),
         }
+    }
+
+    #[test]
+    fn mobile_artwork_preserves_the_original_banner_and_optional_server_images() {
+        let server = fixture_server("https://media.example/plex".into());
+        let mut metadata = serde_json::json!({
+            "ratingKey":"7", "type":"show", "art":"/library/metadata/7/art/4",
+            "Image":[
+                {"type":"backgroundSquare", "url":""},
+                {"type":"backgroundSquare", "url":"/library/metadata/7/squareArt/9"},
+                {"type":"clearLogo", "url":"/library/metadata/7/clearLogo/3"}
+            ]
+        });
+        let item = parse_plex_item(&server, &metadata);
+        let banner = item.art_url.clone();
+        let square = item.square_art_url.unwrap();
+        assert!(square.contains("width=1280&height=1280"));
+        assert!(square.contains("url=%2Flibrary%2Fmetadata%2F7%2FsquareArt%2F9"));
+        assert!(item.clear_logo_url.unwrap().contains("clearLogo%2F3"));
+        metadata["Image"] = serde_json::json!(null);
+        let fallback = parse_plex_item(&server, &metadata);
+        assert!(fallback.square_art_url.is_none() && fallback.clear_logo_url.is_none());
+        assert_eq!(fallback.art_url, banner);
+        assert!(banner.unwrap().contains("width=1600&height=900"));
+        let mut old = serde_json::to_value(&fallback).unwrap();
+        old.as_object_mut().unwrap().remove("square_art_url");
+        let restored: MediaItem = serde_json::from_value(old).unwrap();
+        assert!(restored.square_art_url.is_none());
     }
 
     async fn plex_responses(
@@ -5257,6 +5368,114 @@ mod detail_loading_tests {
     }
 
     #[tokio::test]
+    async fn series_navigation_rechecks_an_unavailable_route_and_loads_only_the_seasons() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = fixture_server(format!("http://{}", listener.local_addr().unwrap()));
+        let fixture = tokio::spawn(async move {
+            let (mut probe, _) = listener.accept().await.unwrap();
+            let request = read_fixture_headers(&mut probe).await;
+            assert!(request.starts_with("GET /identity "));
+            assert!(!request.to_ascii_lowercase().contains("x-plex-token"));
+            drop(probe);
+            serve_test_identity(&listener, "m").await;
+            for (path, body) in [
+                (
+                    "GET /library/metadata/1?includeGuids=1 ",
+                    r#"{"MediaContainer":{"Metadata":[{"ratingKey":"1","type":"show","childCount":1}]}}"#,
+                ),
+                (
+                    "GET /library/metadata/1/children ",
+                    r#"{"MediaContainer":{"size":2,"Directory":[{"key":"/library/metadata/1/allLeaves"}],"Metadata":[{"ratingKey":"2","type":"season","index":6}]}}"#,
+                ),
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                assert!(read_fixture_headers(&mut socket).await.starts_with(path));
+                socket.write_all(format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()
+                ).as_bytes()).await.unwrap();
+            }
+        });
+        let client = PlexClient::new("test".into());
+        let detail = client.series_overview(&server, "1").await.unwrap();
+        assert_eq!(detail.children.len(), 1);
+        assert_eq!(detail.children[0].index_number, Some(6));
+        fixture.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn series_navigation_retries_failed_children_but_never_skips_identity_or_auth() {
+        let show = (
+            "GET /library/metadata/1?includeGuids=1 ",
+            "200 OK",
+            r#"{"MediaContainer":{"Metadata":[{"ratingKey":"1","type":"show","childCount":1}]}}"#,
+        );
+        let (server, task) = plex_responses(vec![
+            show,
+            ("GET /library/metadata/1/children ", "503 Unavailable", ""),
+            (
+                "GET /identity ",
+                "200 OK",
+                r#"{"MediaContainer":{"machineIdentifier":"different"}}"#,
+            ),
+        ])
+        .await;
+        let client = PlexClient::new("test".into());
+        assert!(matches!(
+            client.series_overview(&server, "1").await,
+            Err(CinlumError::Network { .. })
+        ));
+        task.await.unwrap();
+        let (server, task) = plex_responses(vec![(show.0, "403 Forbidden", "")]).await;
+        assert!(matches!(
+            client.series_overview(&server, "1").await,
+            Err(CinlumError::Auth { .. })
+        ));
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn show_details_exclude_the_all_episodes_directory_from_season_counts() {
+        let show = (
+            "GET /library/metadata/1?",
+            "200 OK",
+            r#"{"MediaContainer":{"Metadata":[{"ratingKey":"1","type":"show","childCount":2,"leafCount":24}]}}"#,
+        );
+        let seasons = (
+            "GET /library/metadata/1/children ",
+            "200 OK",
+            r#"{"MediaContainer":{"size":3,"Directory":[{"key":"/library/metadata/1/allLeaves","title":"Alle Folgen","leafCount":24}],"Metadata":[{"ratingKey":"2","type":"season","index":0},{"ratingKey":"3","type":"season","index":6}]}}"#,
+        );
+        let (server, task) = plex_responses(vec![show, seasons]).await;
+        let detail = PlexClient::new("test".into())
+            .get_detail(&server, "1")
+            .await
+            .unwrap();
+        assert_eq!(detail.children.len(), 2);
+        assert_eq!(detail.children[0].index_number, Some(0));
+        assert_eq!(detail.children[1].index_number, Some(6));
+        task.await.unwrap();
+    }
+
+    #[test]
+    fn paged_seasons_validate_raw_size_and_advance_by_real_rows() {
+        let server = fixture_server("http://localhost".into());
+        let mut page = serde_json::json!({"MediaContainer":{
+            "size":3, "offset":6, "totalSize":8,
+            "Directory":[{"key":"/library/metadata/1/allLeaves","title":"All episodes"}],
+            "Metadata":[{"ratingKey":"7","type":"season"},{"ratingKey":"8","type":"season"}]
+        }});
+        let key = Some("/library/metadata/1/allLeaves");
+        let result = plex_item_page(&server, &page, 6, key).unwrap();
+        assert_eq!(result.total_count, Some(8));
+        assert_eq!(result.items.len(), 2);
+        assert_eq!(result.items[0].id, "7");
+        assert!(plex_library_page(&server, &page, 6).is_err());
+        assert!(plex_item_page(&server, &page, 6, Some("/library/metadata/2/allLeaves")).is_err());
+        page["MediaContainer"]["size"] = 2.into();
+        assert!(plex_item_page(&server, &page, 6, key).is_err());
+    }
+
+    #[tokio::test]
     async fn show_details_accept_an_unpaged_season_list() {
         let show = (
             "GET /library/metadata/1?",
@@ -5884,7 +6103,12 @@ mod detail_loading_tests {
                         .unwrap()
                         .to_string(),
                 );
-                let body = r#"{"MediaContainer":{"Metadata":[{"ratingKey":"42","type":"episode","title":"First Blood","grandparentTitle":"Dexter","parentIndex":5,"index":5,"Role":[{"id":1,"tag":"Michael C. Hall","role":"Dexter Morgan","thumb":"https://images.example.test/hall.jpg"}]}]}}"#;
+                let body = r#"{"MediaContainer":{"Metadata":[{
+                    "ratingKey":"42","type":"episode","title":"First Blood",
+                    "grandparentTitle":"Dexter","grandparentRatingKey":"12",
+                    "parentRatingKey":"35","parentIndex":5,"index":5,
+                    "Role":[{"id":1,"tag":"Michael C. Hall","role":"Dexter Morgan","thumb":"https://images.example.test/hall.jpg"}]
+                }]}}"#;
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
@@ -5932,13 +6156,18 @@ mod detail_loading_tests {
         assert!(!subtitle_url.contains("photo/:/transcode"));
         let overview = client.get_overview(&server, "42").await.unwrap();
         assert_eq!(overview.item.title, "First Blood");
+        assert_eq!(overview.item.grandparent_title.as_deref(), Some("Dexter"));
+        assert_eq!(overview.item.grandparent_id.as_deref(), Some("12"));
+        assert_eq!(overview.item.parent_id.as_deref(), Some("35"));
         assert_eq!(overview.item.parent_index_number, Some(5));
         assert_eq!(overview.item.index_number, Some(5));
         assert_eq!(
             overview.cast[0].thumb_url.as_deref(),
             Some("https://images.example.test/hall.jpg")
         );
-        client.get_detail(&server, "42").await.unwrap();
+        let detail = client.get_detail(&server, "42").await.unwrap();
+        assert_eq!(detail.item.grandparent_id, overview.item.grandparent_id);
+        assert_eq!(detail.item.parent_id, overview.item.parent_id);
         let paths = fixture.await.unwrap();
         assert!(!paths[0].contains("includeRelated"));
         assert!(!paths[0].contains("includeExtras"));

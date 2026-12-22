@@ -8,8 +8,9 @@ struct SidebarShortcut: Identifiable {
 
     static let main: [Self] = [
         .init(id: "home", title: "Home", icon: "house.fill", destination: .home),
-        .init(id: "discover", title: "Discover", icon: "sparkles.tv", destination: .discover),
-        .init(id: "explore", title: "Explore & Requests", icon: "safari", destination: .explore),
+        .init(id: "watchlist", title: "Watchlist", icon: "bookmark", destination: .watchlist),
+        .init(id: "discover", title: "From Your Servers", icon: "sparkles.tv", destination: .discover),
+        .init(id: "explore", title: "Catalogs & Requests", icon: "safari", destination: .explore),
         .init(id: "search", title: "Search", icon: "magnifyingglass", destination: .search)
     ]
     static let more: [Self] = [
@@ -31,11 +32,11 @@ struct SidebarCustomizationView: View {
     private var shortcuts: [SidebarShortcut] {
         let all = SidebarShortcut.main + SidebarShortcut.more
         #if os(tvOS)
-        return all.filter { ["discover", "explore", "search", "liveTV", "watchTogether"].contains($0.id) }
+        return all.filter { ["discover", "explore", "watchlist", "playlists", "search", "liveTV", "watchTogether"].contains($0.id) }
         #elseif os(iOS)
         if sizeClass == .compact {
             return all.filter { shortcut in
-                return ["discover", "explore", "liveTV", "downloads", "watchTogether"].contains(shortcut.id)
+                return ["discover", "explore", "playlists", "liveTV", "downloads", "watchTogether"].contains(shortcut.id)
             }
         }
         return all

@@ -272,6 +272,10 @@ class EngineTest {
                 }
                 assertSame(caller, Thread.currentThread())
                 assertEquals("Film Cinema", page.items.single().title)
+                val movie = page.items.single()
+                val alternate = movie.copy(serverId = second.id)
+                assertEquals(listOf(movie, alternate), librarySuggestions(sequenceOf(movie, movie, alternate)))
+                assertEquals(24, librarySuggestions((1..30).asSequence().map { movie.copy(id = it.toString()) }).size)
                 assertFalse(page.hasMore(0))
                 assertTrue(page.copy(totalCount = 2).hasMore(0))
                 assertFalse(page.copy(totalCount = 2).hasMore(1))

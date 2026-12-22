@@ -437,15 +437,10 @@ impl CinlumApp {
                 p.set_flag("mute", v.is_muted);
             }
             p.set_double("speed", v.speed);
-            p.set_double(
-                "panscan",
-                if v.fit_mode == VideoFit::Fill {
-                    1.0
-                } else {
-                    0.0
-                },
+            p.set_video_fit(
+                v.fit_mode,
+                self.mini_player.is_some() || self.pip_window.is_some(),
             );
-            p.set_stretch(v.fit_mode == VideoFit::Stretch);
             for (property, value) in [
                 ("brightness", defaults.brightness),
                 ("contrast", defaults.contrast),
@@ -699,9 +694,7 @@ impl CinlumApp {
         if let Some(v) = &mut self.active_video {
             v.fit_mode = fit;
             if let Some(p) = &v.player {
-                p.set_stretch(fit == VideoFit::Stretch);
-                p.set_double("panscan", if fit == VideoFit::Fill { 1.0 } else { 0.0 });
-                p.invalidate_frame();
+                p.set_video_fit(fit, self.mini_player.is_some() || self.pip_window.is_some());
             }
             cx.notify();
         }
@@ -1266,9 +1259,8 @@ impl CinlumApp {
             video.show_controls = true;
             video.last_interaction = Instant::now();
             video.pending_surface_click = None;
-            // A paused video also needs a fresh frame at the restored window size.
             if let Some(player) = &video.player {
-                player.invalidate_frame();
+                player.set_video_fit(video.fit_mode, false);
             }
         }
         let main = self.main_window;
@@ -1293,20 +1285,22 @@ impl CinlumApp {
             return;
         }
         self.close_player_menus(cx);
-        self.mini_player = None;
+        let was_mini = self.mini_player.take().is_some();
         let Some(video) = &mut self.active_video else {
             return;
         };
         let item_key = (video.item.server_id.clone(), video.item.id.clone());
         let frame = video.current_frame.clone();
         let playing = video.is_playing;
-        let zoom = video.zoom;
-        let fit = video.fit_mode;
         video.pending_surface_click = None;
         video.seek_dragging = false;
         video.volume_dragging = false;
         if let Some(player) = &video.player {
-            player.invalidate_frame();
+            if was_mini {
+                player.set_video_fit(video.fit_mode, false);
+            } else {
+                player.invalidate_frame();
+            }
         }
         let entity = cx.entity();
         let options = gpui::WindowOptions {
@@ -1323,9 +1317,7 @@ impl CinlumApp {
         let generation = self.pip_generation;
         let opening = cx.open_window(options, move |window, cx| {
             cx.new(|cx| {
-                crate::views::player::FloatingPlayer::new(
-                    entity, frame, playing, zoom, fit, window, cx,
-                )
+                crate::views::player::FloatingPlayer::new(entity, frame, playing, window, cx)
             })
         });
         // The floating view also reads CinlumApp. After its first render, update_in
@@ -1360,6 +1352,11 @@ impl CinlumApp {
                             return;
                         }
                         app.pip_window = Some(handle);
+                        if let Some(video) = &app.active_video
+                            && let Some(player) = &video.player
+                        {
+                            player.set_video_fit(video.fit_mode, true);
+                        }
                         let entity = cx.entity().downgrade();
                         app.pip_closed_subscription =
                             Some(cx.on_window_closed(move |cx, closed| {
