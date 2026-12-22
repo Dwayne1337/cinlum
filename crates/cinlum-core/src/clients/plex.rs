@@ -1076,6 +1076,13 @@ impl PlexClient {
         child_count: Option<i32>,
     ) -> Result<Vec<MediaItem>> {
         use crate::services::library::{MissingTotal, PlaylistPage, collect_declared_items};
+        let all_episodes = match parent {
+            MediaType::Show => path
+                .strip_suffix("/children")
+                .map(|show| format!("{show}/allLeaves")),
+            _ => None,
+        };
+        let all_episodes = all_episodes.as_deref();
         let unpaged_ids = &tokio::sync::Mutex::new(None::<Vec<String>>);
         collect_declared_items(
             MissingTotal::ContinueUntilEmpty,
@@ -1086,7 +1093,7 @@ impl PlexClient {
                     format!("{path}?X-Plex-Container-Start={offset}&X-Plex-Container-Size={limit}")
                 };
                 let (json, resolved) = self.get_json_with_server(server, &path).await?;
-                let mut page = plex_library_page(&resolved, &json, offset)?;
+                let mut page = plex_item_page(&resolved, &json, offset, all_episodes)?;
                 // Some Plex TV endpoints ignore range requests and repeat the
                 // entire list. Only recognize an exact first-page replay when
                 // neither response advertises paging or a larger parent count.
@@ -3231,6 +3238,15 @@ fn plex_library_page(
     json: &Value,
     requested_offset: i32,
 ) -> Result<LibraryPage> {
+    plex_item_page(server, json, requested_offset, None)
+}
+
+fn plex_item_page(
+    server: &ServerConnection,
+    json: &Value,
+    requested_offset: i32,
+    all_episodes: Option<&str>,
+) -> Result<LibraryPage> {
     let invalid = || CinlumError::Protocol {
         message: "Invalid Plex library container.".into(),
     };
@@ -3254,21 +3270,26 @@ fn plex_library_page(
     };
     let directories = rows("Directory")?;
     let metadata = rows("Metadata")?;
-    let returned = (directories.len() + metadata.len()) as u64;
+    // Plex includes the show's "All episodes" directory in size, but not
+    // in childCount, totalSize or range offsets. It can recur on every page.
+    let raw_count = (directories.len() + metadata.len()) as u64;
+    let directories = directories
+        .iter()
+        .filter(|row| all_episodes.is_none_or(|key| row["key"].as_str() != Some(key)));
+    let returned = (directories.clone().count() + metadata.len()) as u64;
     let offset = u64::try_from(requested_offset).map_err(|_| invalid())?;
     if (!container.contains_key("Directory")
         && !container.contains_key("Metadata")
         && size.is_none()
         && total.is_none())
         || count("offset")?.is_some_and(|start| start != offset)
-        || size.is_some_and(|size| size != returned)
+        || size.is_some_and(|size| size != raw_count)
         || total.is_some_and(|total| total.saturating_sub(offset) < returned)
         || (returned == 0 && total.unwrap_or(0) > offset)
     {
         return Err(invalid());
     }
     let items = directories
-        .iter()
         .chain(metadata)
         .map(|row| {
             let item = parse_plex_item(server, row);
@@ -5254,6 +5275,48 @@ mod detail_loading_tests {
             ["1", "2", "3"]
         );
         task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn show_details_exclude_the_all_episodes_directory_from_season_counts() {
+        let show = (
+            "GET /library/metadata/1?",
+            "200 OK",
+            r#"{"MediaContainer":{"Metadata":[{"ratingKey":"1","type":"show","childCount":2,"leafCount":24}]}}"#,
+        );
+        let seasons = (
+            "GET /library/metadata/1/children ",
+            "200 OK",
+            r#"{"MediaContainer":{"size":3,"Directory":[{"key":"/library/metadata/1/allLeaves","title":"Alle Folgen","leafCount":24}],"Metadata":[{"ratingKey":"2","type":"season","index":0},{"ratingKey":"3","type":"season","index":6}]}}"#,
+        );
+        let (server, task) = plex_responses(vec![show, seasons]).await;
+        let detail = PlexClient::new("test".into())
+            .get_detail(&server, "1")
+            .await
+            .unwrap();
+        assert_eq!(detail.children.len(), 2);
+        assert_eq!(detail.children[0].index_number, Some(0));
+        assert_eq!(detail.children[1].index_number, Some(6));
+        task.await.unwrap();
+    }
+
+    #[test]
+    fn paged_seasons_validate_raw_size_and_advance_by_real_rows() {
+        let server = fixture_server("http://localhost".into());
+        let mut page = serde_json::json!({"MediaContainer":{
+            "size":3, "offset":6, "totalSize":8,
+            "Directory":[{"key":"/library/metadata/1/allLeaves","title":"All episodes"}],
+            "Metadata":[{"ratingKey":"7","type":"season"},{"ratingKey":"8","type":"season"}]
+        }});
+        let key = Some("/library/metadata/1/allLeaves");
+        let result = plex_item_page(&server, &page, 6, key).unwrap();
+        assert_eq!(result.total_count, Some(8));
+        assert_eq!(result.items.len(), 2);
+        assert_eq!(result.items[0].id, "7");
+        assert!(plex_library_page(&server, &page, 6).is_err());
+        assert!(plex_item_page(&server, &page, 6, Some("/library/metadata/2/allLeaves")).is_err());
+        page["MediaContainer"]["size"] = 2.into();
+        assert!(plex_item_page(&server, &page, 6, key).is_err());
     }
 
     #[tokio::test]
