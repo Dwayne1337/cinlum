@@ -35,6 +35,7 @@ struct MediaCardView: View {
         case poster     // 2:3
         case landscape  // 16:9 (Continue Watching / Episodes)
         case square     // 1:1 (Music)
+        case episodeRow
     }
 
     private var dimensions: CGSize {
@@ -46,6 +47,7 @@ struct MediaCardView: View {
         case .poster: return CGSize(width: 158 * scale, height: 237 * scale)
         case .landscape: return CGSize(width: 280 * scale, height: 158 * scale)
         case .square: return CGSize(width: 164 * scale, height: 164 * scale)
+        case .episodeRow: return CGSize(width: 128, height: 72)
         }
     }
 
@@ -58,7 +60,38 @@ struct MediaCardView: View {
         return min(1.0, Double(item.viewOffsetMs) / Double(item.durationMs))
     }
 
-    var body: some View {
+    private var episodeRow: some View {
+        HStack(spacing: 12) {
+            artworkView
+                .frame(width: dimensions.width, height: dimensions.height)
+                .overlay(alignment: .topTrailing) {
+                    if item.isWatched {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.black, accentColor)
+                            .background(.black, in: Circle()).padding(6)
+                    }
+                }
+                .overlay(alignment: .bottomLeading) {
+                    if progress > 0 && !item.isWatched {
+                        Rectangle().fill(accentColor).frame(width: dimensions.width * progress, height: 3)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 9))
+            VStack(alignment: .leading, spacing: 4) {
+                let number = item.indexNumber.map { "E\($0) · " } ?? ""
+                Text(number + item.title).font(.subheadline.bold()).lineLimit(2)
+                if item.durationMs > 0 {
+                    Text(formatDurationMs(item.durationMs)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                if let summary = item.summary, !summary.isEmpty {
+                    Text(summary).font(.caption).lineLimit(2).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var poster: some View {
         VStack(alignment: .leading, spacing: 8) {
             // Strictly fixed-size poster/backdrop container — no Spacer overflow!
             ZStack(alignment: .bottomLeading) {
@@ -180,6 +213,12 @@ struct MediaCardView: View {
             .frame(width: dimensions.width, alignment: .leading)
         }
         .frame(width: dimensions.width)
+    }
+
+    var body: some View {
+        Group {
+            if style == .episodeRow { episodeRow } else { poster }
+        }
         .contentShape(Rectangle())
         #if os(tvOS)
         .focusable()
@@ -311,7 +350,7 @@ struct MediaCardView: View {
 
     @ViewBuilder
     private var artworkView: some View {
-        let urlStr = (style == .landscape ? (item.artUrl ?? item.thumbUrl) : item.thumbUrl)
+        let urlStr = style == .landscape ? (item.artUrl ?? item.thumbUrl) : (item.thumbUrl ?? (style == .episodeRow ? item.artUrl : nil))
         if let urlStr, let url = URL(string: urlStr) {
             AsyncImage(url: url) { phase in
                 switch phase {

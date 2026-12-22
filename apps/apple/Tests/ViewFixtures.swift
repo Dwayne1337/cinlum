@@ -1,8 +1,11 @@
+import AppKit
 import SwiftUI
 
 @MainActor
 enum ViewFixtures {
     static func checkDetails(_ source: MediaDetail) {
+        checkDetailBanner()
+        checkSeasonSelection(source.item)
         checkEpisodeParents(source.item)
         precondition(DetailSynopsis.preview("Eine kurze Beschreibung.") == nil)
         precondition(DetailSynopsis.preview("Er kommt. Sie geht!   ") == nil)
@@ -50,6 +53,55 @@ enum ViewFixtures {
         details.acknowledgeWatched(false, for: first)
         precondition(details.nextEpisode(in: [watched, second]) == first)
         precondition(details.nextEpisode(in: []) == nil)
+    }
+
+    private static func checkSeasonSelection(_ item: MediaItem) {
+        var specials = item
+        specials.mediaType = .season
+        specials.id = "extras"
+        specials.indexNumber = 0
+        specials.isWatched = false
+        var first = specials
+        first.id = "one"
+        first.indexNumber = 1
+        first.isWatched = true
+        var second = specials
+        second.id = "two"
+        second.indexNumber = 2
+        let all = [specials, first, second]
+        precondition(DetailSources.preferredSeason(in: all, requested: nil) == second)
+        precondition(DetailSources.preferredSeason(in: all, requested: first.id) == first)
+        precondition(DetailSources.preferredSeason(in: all, requested: specials.id) == specials)
+        precondition(DetailSources.preferredSeason(in: [specials, first], requested: "missing") == first)
+        precondition(DetailSources.preferredSeason(in: [], requested: nil) == nil)
+    }
+
+    private static func checkDetailBanner() {
+        // A correct aspect ratio alone won't catch a title or a heavy fade
+        // hiding the lower third. Check the rendered result as well.
+        func check(width: CGFloat, limit: CGFloat, artHeight: Int, infoHeight: CGFloat) {
+            let banner = DetailBannerLayout(artworkHeights: 64...limit) {
+                Color.white.aspectRatio(16.0 / 9.0, contentMode: .fit)
+                    .overlay { DetailArtworkShade() }
+                    .frame(maxWidth: .infinity)
+                Color.red.frame(height: infoHeight)
+            }
+            let renderer = ImageRenderer(content: banner)
+            renderer.proposedSize = .init(width: width, height: nil)
+            let image = renderer.cgImage!
+            precondition(image.height == artHeight + Int(infoHeight))
+            func brightness(_ y: Int) -> CGFloat {
+                let point = CGRect(x: image.width / 2, y: y, width: 1, height: 1)
+                let pixel = NSBitmapImageRep(cgImage: image.cropping(to: point)!)
+                return pixel.colorAt(x: 0, y: 0)!.usingColorSpace(.sRGB)!.greenComponent
+            }
+            precondition(brightness(artHeight * 4 / 5) > 0.95)
+            precondition(brightness(artHeight * 9 / 10) > 0.8)
+            precondition(brightness(artHeight - 1) < 0.15)
+        }
+        check(width: 400, limit: 720, artHeight: 225, infoHeight: 180)
+        check(width: 880, limit: 300, artHeight: 300, infoHeight: 400)
+        check(width: 960, limit: 760, artHeight: 540, infoHeight: 120)
     }
 
     private actor AvatarProbe {
