@@ -21,6 +21,12 @@ class FirstLaunchTest {
         for (tab in listOf("Home", "Library", "Search", "Settings")) {
             compose.onNode(hasText(tab) and hasClickAction()).assertIsDisplayed()
         }
+        compose.onNodeWithContentDescription("Watchlist").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Sign in to see your watchlist").assertIsDisplayed()
+        compose.onNodeWithText("Connect Plex").performClick()
+        compose.onNodeWithText("Sign In with Plex").assertIsDisplayed()
+        compose.onNodeWithText("Close").performClick()
+        compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithText("Profiles").assertDoesNotExist()
         compose.onNodeWithText("Add server", useUnmergedTree = false).performClick()
         compose.onNodeWithText("Sign In with Plex").assertIsDisplayed()

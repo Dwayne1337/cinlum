@@ -58,7 +58,8 @@ class FeatureFlowsTest {
         waitFor("Welcome to Cinlum")
         click("More")
         for ((title, message) in listOf("Downloads" to "No downloads yet", "Live TV" to "No channels available.",
-            "Explore" to "Connect Plex", "Playlists" to "Nothing here yet.", "Watch Together" to "Create room",
+            "Watchlist" to "Sign in to see your watchlist", "Catalogs & requests" to "Connect Plex",
+            "Playlists" to "Nothing here yet.", "Watch Together" to "Create room",
             "Services" to "Enable remote")) {
             compose.onNode(hasText(title) and hasClickAction()).performScrollTo().performClick()
             waitFor(message)
