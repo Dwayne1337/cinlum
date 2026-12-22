@@ -27,9 +27,10 @@ private struct MediaFeedView: View {
     private var visibleHubs: [Hub] { isHome ? appState.visibleHomeHubs : appState.discoveryHubs }
     #if os(iOS)
     @Environment(\.verticalSizeClass) private var heightClass
-    #endif
+    #else
     private var showsFeatured: Bool { !isHome || appState.homeFeaturedVisible }
     private var heroItem: MediaItem? { isHome ? appState.homeFeaturedItem : appState.discoveryFeaturedItem }
+    #endif
 
     var body: some View {
         ScrollView {
@@ -93,7 +94,7 @@ private struct MediaFeedView: View {
                     .frame(maxWidth: .infinity, minHeight: 420)
                 } else {
                     #if os(iOS)
-                    if showsFeatured {
+                    if !isHome {
                         MobileSpotlight(items: visibleHubs.spotlightItems) { selectedItem = $0 }
                             .padding(.horizontal, CinlumLayout.inset)
                     }

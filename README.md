@@ -33,7 +33,7 @@ Features vary by platform. On Android, open **Library** and scroll to **Media & 
 
 ### Finding shows and using the player
 
-- On iPhone, iPad and Android, swipe through up to five picks on **Home**. Play one directly or open **Details**. The picks follow your visible shelves. Turn off **Featured Banner** in the Home layout settings to start with your shelves instead.
+- On iPhone, iPad and Android, **Home** opens directly on your shelves. Open **From Your Servers** to swipe through recommendations, start playback or see **Details**.
 - Open **Search** with the field empty to browse recommendations from your servers and connected catalogs. Select a person to see their movies and shows, or a catalog title to look for copies in your libraries.
 - Find **Watchlist** in the tab bar on iPhone and Android phones, the sidebar on iPad and wide Android screens, or the Apple TV tabs. Sign in to Plex to see saved titles. The **Movies** and **Shows** filters apply to this list.
 - Open **Library** on iPhone and Android, **Libraries** on Apple TV or the iPad sidebar for **Playlists**. In a library, apply **Unwatched** and scroll to load further pages automatically.

@@ -148,16 +148,7 @@ struct iOSRootView: View {
         TabView(selection: selectedTab) {
             phoneTab(.home, "Home", "house") {
                 NavigationStack {
-                    HomeView().browseHeader("Home") {
-                        if !appState.servers.isEmpty {
-                            NavigationLink {
-                                MobileLayoutSettings(home: true)
-                            } label: {
-                                Image(systemName: "slider.horizontal.3").frame(width: 44, height: 44)
-                            }
-                            .accessibilityLabel("Customize Home Screen")
-                        }
-                    }
+                    HomeView().browseHeader("Home") {}
                 }
             }
             phoneTab(.libraries, "Library", "rectangle.stack") {
@@ -429,10 +420,6 @@ private struct BrowseHeader<Actions: View>: ViewModifier {
         content.toolbar(.hidden, for: .navigationBar)
             .safeAreaInset(edge: .top, spacing: 0) {
                 HStack(spacing: 12) {
-                    if title == "Home", !appState.servers.isEmpty {
-                        Image("CinlumMark").resizable().scaledToFit().frame(width: 32, height: 32)
-                            .accessibilityHidden(true)
-                    }
                     Text(title).cinlumText(.page)
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("heading." + title)

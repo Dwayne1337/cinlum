@@ -20,7 +20,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import uniffi.cinlum_core.*
 
-// Pick from the already ordered, visible rows. Give each shelf a turn before
+// Pick from the server recommendation rows. Give each shelf a turn before
 // filling the remaining places from the first shelf.
 internal fun spotlightItems(hubs: List<Hub>): List<MediaItem> {
     val rows = hubs.map { hub ->
@@ -31,13 +31,13 @@ internal fun spotlightItems(hubs: List<Hub>): List<MediaItem> {
 }
 
 @Composable
-internal fun HomeSpotlight(hubs: List<Hub>, open: (Page) -> Unit) {
+internal fun DiscoverySpotlight(hubs: List<Hub>, open: (Page) -> Unit) {
     val picks = remember(hubs) { spotlightItems(hubs) }
     if (picks.isEmpty()) return
     val pager = rememberPagerState { picks.size }
     Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.extraLarge).background(Color.Black),
         horizontalAlignment = Alignment.CenterHorizontally) {
-        HorizontalPager(pager, Modifier.fillMaxWidth().testTag("home.featured"),
+        HorizontalPager(pager, Modifier.fillMaxWidth().testTag("discover.featured"),
             key = { picks[it].let { item -> "${item.serverId}::${item.id}" } }) { index ->
             val item = picks[index]
             val details = { open(Page.Details(item, explicit = true)) }
@@ -104,7 +104,7 @@ private fun SpotlightInfo(item: MediaItem, modifier: Modifier, details: () -> Un
                 Spacer(Modifier.width(4.dp))
                 Text(label)
             }
-            FilledTonalButton(details, Modifier.testTag("home.details"), shape = CircleShape,
+            FilledTonalButton(details, Modifier.testTag("discover.details"), shape = CircleShape,
                 colors = ButtonDefaults.filledTonalButtonColors(containerColor = Color.White.copy(alpha = 0.14f),
                     contentColor = Color.White)) { Text("Details") }
         }

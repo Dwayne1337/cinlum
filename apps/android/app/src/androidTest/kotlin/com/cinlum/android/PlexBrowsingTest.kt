@@ -99,19 +99,23 @@ class PlexBrowsingTest {
         compose.onNodeWithText("E10 · A new case").assertIsDisplayed()
     }
 
-    @Test fun featuredPagesOpenDetailsAndRespectHiddenShelves() = withLibrary { model, _ ->
+    @Test fun homeStartsWithShelvesAndKeepsRecommendationsInDiscovery() = withLibrary { model, _ ->
         compose.runOnUiThread { model.reload() }
-        compose.waitUntil(20_000) { compose.onAllNodesWithTag("home.featured").fetchSemanticsNodes().isNotEmpty() }
+        waitFor("Dexter")
+        compose.onNodeWithText("Series").assertIsDisplayed()
+        compose.onNodeWithText("Dexter").assertIsDisplayed()
+        compose.onNodeWithText("Details").assertDoesNotExist()
         val state = compose.runOnIdle { requireNotNull(model.library) }
         val settings = compose.runOnIdle { requireNotNull(model.settings) }
         val rows = state.visibleCatalog(settings).hubs
-        assertEquals(listOf("1", "10"), spotlightItems(rows + rows).map { it.id })
         val hidden = settings.copy(hiddenHomeSections = rows.map { it.id })
-        assertTrue(spotlightItems(state.visibleCatalog(hidden).hubs).isEmpty())
-        compose.onNodeWithTag("home.featured").performTouchInput { swipeLeft() }
+        assertTrue(state.visibleCatalog(hidden).hubs.isEmpty())
+        compose.runOnUiThread { model.navigation.add(Page.Discover) }
+        waitFor("Details")
+        compose.onNodeWithTag("discover.featured").performTouchInput { swipeLeft() }
         waitFor("32 min left")
         compose.onNodeWithText("32 min left").assertIsDisplayed()
-        compose.onNodeWithTag("home.details").performClick()
+        compose.onNodeWithTag("discover.details").performClick()
         waitFor("S6 – E10 ›")
     }
 
@@ -159,7 +163,8 @@ private class PlexFixture(private val id: String) : AutoCloseable {
         val items = when (uri.path) {
             "/identity" -> return """{"MediaContainer":{"machineIdentifier":"$id"}}"""
             "/library/sections" -> return """{"MediaContainer":{"Directory":[{"key":"1","type":"show","title":"Series"}]}}"""
-            "/hubs" -> return """{"MediaContainer":{"Hub":[]}}"""
+            "/hubs" -> return """{"MediaContainer":{"Hub":[{"hubIdentifier":"popular","title":"Popular",
+                "Metadata":[$show,${episode(10, "A new case", 1020000)}]}]}}"""
             "/library/sections/1/recentlyAdded" -> listOf(show, episode(10, "A new case", 1020000))
             "/library/metadata/1" -> listOf(show)
             // Plex counts the navigation directory in size, but not in childCount.

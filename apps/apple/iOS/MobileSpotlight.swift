@@ -37,7 +37,7 @@ struct MobileSpotlight: View {
                 .scrollTargetBehavior(.paging)
                 .scrollPosition(id: $selection)
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                .accessibilityIdentifier("home.featured")
+                .accessibilityIdentifier("discover.featured")
                 if items.count > 1 {
                     HStack(spacing: 6) {
                         ForEach(items, id: \.scopedID) { item in
@@ -134,6 +134,6 @@ private struct SpotlightPage: View {
                 .padding(.horizontal, 16).frame(minHeight: 44)
                 .background(.white.opacity(0.13), in: Capsule())
         }
-        .accessibilityIdentifier("home.details." + item.id)
+        .accessibilityIdentifier("discover.details." + item.id)
     }
 }
