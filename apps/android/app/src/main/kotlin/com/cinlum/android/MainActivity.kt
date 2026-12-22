@@ -222,8 +222,9 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
         val tabStart = lerp(12.dp, (maxWidth - fullWidth) / 2, barFraction)
         val tabWidth = lerp(56.dp, fullWidth, barFraction)
         val miniBottom = 8.dp + tabHeight * (2 * expansion).coerceAtMost(1f)
-        val videoInset = if (mini && !inPiP) (thumbnailHeight + miniBottom + 8.dp - tabHeight)
-            .coerceAtLeast(0.dp) else 0.dp
+        // Keep the last row clear when the tabs reopen at the end of a list.
+        // The column already reserves the tab height, even while collapsed.
+        val videoInset = if (mini && !inPiP) thumbnailHeight + 16.dp else 0.dp
         val scrollUnderVideo = current == null || current is Page.Library || current is Page.Details ||
             current is Page.CatalogItemPage || current is Page.Person || current == Page.Explore
         val scroll = remember(model.tab, current, wide, compact, threshold, accessibility) {
