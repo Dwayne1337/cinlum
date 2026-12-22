@@ -925,9 +925,8 @@ impl PlexClient {
     }
 
     pub async fn get_hubs(&self, server: &ServerConnection) -> Result<Vec<Hub>> {
-        let (json, resolved) = self
-            .get_json_with_server(server, "/hubs?excludeFields=summary&count=24")
-            .await?;
+        // The mobile featured row uses these synopses without fetching each item's details.
+        let (json, resolved) = self.get_json_with_server(server, "/hubs?count=24").await?;
         let mut hubs = Vec::new();
         for h in plex_container_rows(json, "Hub")? {
             let hub_key = h["hubKey"].as_str().unwrap_or("").to_string();
