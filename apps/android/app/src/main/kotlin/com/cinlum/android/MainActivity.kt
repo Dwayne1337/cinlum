@@ -73,20 +73,27 @@ class MainActivity : ComponentActivity() {
                 }
             }
             val light = colors.background.luminance() > 0.5f
+            val detail = model.library != null && model.navigation.lastOrNull() is Page.Details
             SideEffect {
                 val bars = WindowCompat.getInsetsController(window, window.decorView)
-                bars.isAppearanceLightStatusBars = light
+                bars.isAppearanceLightStatusBars = light && !detail
                 bars.isAppearanceLightNavigationBars = light
                 window.isNavigationBarContrastEnforced = false
             }
             CinlumTheme(colors) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    Box(Modifier.safeDrawingPadding().imePadding(), contentAlignment = Alignment.Center) {
+                    val safe = WindowInsets.safeDrawing
+                    val insets = if (detail) safe.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom) else safe
+                    Box(Modifier.windowInsetsPadding(insets).imePadding(), contentAlignment = Alignment.Center) {
                         val state = model.library
                         when {
                             state != null -> key(state.profile.id) { Browse(model, state) }
                             model.error != null -> Failure(model.error!!) { model.reload() }
                             else -> CircularProgressIndicator()
+                        }
+                        if (detail) {
+                            Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().windowInsetsTopHeight(safe)
+                                .background(Color.Black.copy(alpha = 0.55f)))
                         }
                     }
                 }
@@ -110,7 +117,11 @@ sealed class Page(val title: String) {
         val loadedIds = mutableSetOf<Pair<String, String>>()
         var totalCount by mutableStateOf<Int?>(null)
     }
-    class Details(val media: MediaItem, val explicit: Boolean = false) : Page(media.title)
+    class Details(val serverId: String, val itemId: String, val preview: MediaItem? = null,
+                  val explicit: Boolean = true) : Page(preview?.title.orEmpty()) {
+        constructor(media: MediaItem, explicit: Boolean = false) :
+            this(media.serverId, media.id, media, explicit)
+    }
     class Play(val media: MediaItem, val version: String? = null, val download: DownloadItem? = null,
         val channel: LiveTvChannel? = null, val queue: List<MediaItem> = emptyList(),
         val room: WatchTogetherRoomState? = null) : Page(media.title) { var deadline = 0L }
@@ -154,9 +165,9 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
     }
     val open: (Page) -> Unit = { page ->
         if (!model.saving) {
-            val destination = if (page is Page.Details && !page.explicit &&
-                playSelectedVideo(page.media.mediaType, model.settings?.playOnVideoSelect == true)
-            ) Page.Play(page.media) else page
+            val destination = if (page is Page.Details && !page.explicit && page.preview != null &&
+                playSelectedVideo(page.preview.mediaType, model.settings?.playOnVideoSelect == true)
+            ) Page.Play(page.preview) else page
             if (destination is Page.Play) model.playbackStarted(destination.media)
             nav.add(destination)
         }
@@ -214,7 +225,7 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
         }
         if (current !is Page.Play) Row {
             if (wide) {
-                PermanentDrawerSheet(Modifier.width(214.dp), windowInsets = WindowInsets(0)) {
+                PermanentDrawerSheet(Modifier.width(214.dp), windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top)) {
                     Text("Cinlum", Modifier.padding(24.dp), style = MaterialTheme.typography.headlineMedium)
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                         Tab.entries.forEach { tab ->
@@ -233,7 +244,7 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                 }
             }
             Column(Modifier.weight(1f).fillMaxHeight()) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = inset, vertical = 6.dp)
+                if (current !is Page.Details) Row(Modifier.fillMaxWidth().padding(horizontal = inset, vertical = 6.dp)
                     .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (current is Page.Connect && current.account == null) {
                         TextButton(onClick = back) { Text("Close") }
@@ -241,10 +252,8 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                         if (current != null) {
                             IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                         }
-                        val title = if (current is Page.Details) current.media.serverName else current?.title ?: model.tab.title
-                        Text(title, Modifier.weight(1f),
-                            style = if (current is Page.Details) MaterialTheme.typography.titleMedium
-                                else MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(current?.title ?: model.tab.title, Modifier.weight(1f),
+                            style = MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (current == null && model.tab == Tab.HOME) {
                         IconButton({ open(Page.Watchlist) }) {
@@ -265,7 +274,8 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                 model.saveError?.let { Text(it, Modifier.padding(horizontal = inset), color = MaterialTheme.colorScheme.error) }
                 if (model.refreshing || model.saving) LinearProgressIndicator(Modifier.fillMaxWidth())
                 model.error?.let { Failure(it) { model.reload() } }
-                Box(Modifier.weight(1f).padding(horizontal = inset).fillMaxWidth().nestedScroll(scroll)) {
+                Box(Modifier.weight(1f).padding(horizontal = if (current is Page.Details) 0.dp else inset)
+                    .fillMaxWidth().nestedScroll(scroll)) {
                     saved.SaveableStateProvider(if (current == null) model.tab.name else nav.size) {
                         CompositionLocalProvider(LocalMediaActions provides cardActions) {
                             when (current) {
@@ -297,7 +307,11 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                                     model.engine.getCollections(current.section.serverId, current.section.id)
                                 }) { MediaList(it, open) }
                                 is Page.Library -> Library(model.engine, current, open)
-                                is Page.Details -> Details(model.engine, current.media, open)
+                                is Page.Details -> key(current.serverId, current.itemId) {
+                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Details(model.engine, current, inset, open)
+                                    }
+                                }
                                 is Page.Connect -> Connect(model, current)
                                 is Page.Controls -> Controls(model.engine, current.server)
                                 Page.Profiles -> Profiles(model, state)
@@ -312,6 +326,12 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                                 is Page.Play -> Unit
                             }
                         }
+                    }
+                    if (current is Page.Details) {
+                        FilledIconButton(onClick = back, modifier = Modifier.statusBarsPadding().padding(12.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = Color.Black.copy(alpha = 0.6f), contentColor = Color.White
+                            )) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                     }
                 }
                 if (mini && !inPiP) Spacer(Modifier.height(thumbnailHeight + 20.dp))

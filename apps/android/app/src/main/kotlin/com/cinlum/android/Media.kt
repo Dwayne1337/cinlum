@@ -22,8 +22,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import java.text.BreakIterator
 import kotlinx.coroutines.*
 import uniffi.cinlum_core.*
 
@@ -244,31 +246,81 @@ fun Search(model: LibraryModel, state: LibraryState, open: (Page) -> Unit) {
     }
 }
 
+internal fun synopsisPreview(text: String): String? {
+    val sentences = BreakIterator.getSentenceInstance()
+    sentences.setText(text)
+    val end = sentences.next(2)
+    if (end == BreakIterator.DONE || text.substring(end).isBlank()) return null
+    return text.substring(0, end).trim()
+}
+
 @Composable
-fun Details(engine: CinlumEngine, media: MediaItem, open: (Page) -> Unit) {
+private fun Synopsis(text: String) {
+    val preview = remember(text) { synopsisPreview(text) }
+    var expanded by rememberSaveable(text) { mutableStateOf(false) }
+    Column {
+        Text(if (expanded) text else preview ?: text, style = MaterialTheme.typography.bodyMedium)
+        if (preview != null) {
+            TextButton({ expanded = !expanded }) { Text(if (expanded) "Read less" else "Read more") }
+        }
+    }
+}
+
+@Composable
+private fun EpisodeLinks(item: MediaItem, preview: MediaItem?, open: (Page) -> Unit) {
+    val source = preview?.takeIf { it.serverId == item.serverId && it.id == item.id }
+    val seriesId = item.grandparentId ?: source?.grandparentId
+    val seasonId = item.parentId ?: source?.parentId
+    val series = item.grandparentTitle ?: source?.grandparentTitle ?: seriesId?.let { "Series" }
+    val season = (item.parentIndexNumber ?: source?.parentIndexNumber)?.let { "S$it" }
+        ?: item.parentTitle ?: source?.parentTitle ?: seasonId?.let { "Season" }
+    val episode = (item.indexNumber ?: source?.indexNumber)?.let { "E$it" }
+    val code = listOfNotNull(season, episode).joinToString(" – ")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for ((label, id) in listOf(series to seriesId, code to seasonId)) {
+            if (label.isNullOrBlank()) continue
+            if (id.isNullOrBlank() || id == item.id) {
+                Text(label, Modifier.padding(vertical = 12.dp))
+            } else {
+                TextButton({ open(Page.Details(item.serverId, id)) }) { Text("$label ›") }
+            }
+        }
+    }
+}
+
+@Composable
+fun Details(engine: CinlumEngine, page: Page.Details, inset: Dp, open: (Page) -> Unit) {
     val actions = LocalMediaActions.current
-    Load({ engine.getMediaDetail(media.serverId, media.id) }) { detail ->
+    Load({ engine.getMediaDetail(page.serverId, page.itemId) }) { detail ->
         val item = detail.item
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
-            item {
-                AsyncImage(item.artUrl ?: item.thumbUrl, null, Modifier.fillMaxWidth().aspectRatio(16f / 9)
-                    .clip(cardShape), contentScale = ContentScale.Crop)
+        val padding = Modifier.padding(horizontal = inset)
+        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(bottom = 24.dp)) {
+            fun row(content: @Composable () -> Unit) {
+                item { Box(padding) { content() } }
             }
             item {
+                val art = item.artUrl ?: item.thumbUrl
+                if (art != null) {
+                    AsyncImage(art, null, Modifier.fillMaxWidth().aspectRatio(16f / 9), contentScale = ContentScale.Crop)
+                } else Spacer(Modifier.statusBarsPadding().height(64.dp))
+            }
+            if (item.mediaType == MediaType.EPISODE) row { EpisodeLinks(item, page.preview, open) }
+            row {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(item.title, Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
                     IconButton({ actions.show(item) }) { Icon(Icons.Outlined.MoreVert, "More actions") }
                 }
             }
-            item { Caption(listOfNotNull(item.year?.toString(), item.contentRating, item.serverName).joinToString(" · ")) }
+            row { Caption(listOfNotNull(item.year?.toString(), item.contentRating, item.serverName).joinToString(" · ")) }
             if (item.mediaType.canPlay) {
-                item {
+                row {
                     PrimaryAction(if (item.viewOffsetMs > 0) "Resume" else "Play", icon = Icons.Outlined.PlayArrow) {
                         open(Page.Play(item))
                     }
                 }
             }
-            item {
+            row {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (item.mediaType.canPlay && item.mediaType != MediaType.CLIP) {
                         val run = rememberAction()
@@ -281,7 +333,7 @@ fun Details(engine: CinlumEngine, media: MediaItem, open: (Page) -> Unit) {
                     OutlinedButton({ open(Page.Tools(item)) }) { Text("Options") }
                 }
             }
-            if (detail.children.any { it.mediaType.canPlay }) item {
+            if (detail.children.any { it.mediaType.canPlay }) row {
                 val playable = detail.children.filter { it.mediaType.canPlay }
                 Row {
                     TextButton({ open(Page.Play(playable.first(), queue = playable.drop(1))) }) { Text("Play all") }
@@ -291,16 +343,16 @@ fun Details(engine: CinlumEngine, media: MediaItem, open: (Page) -> Unit) {
                     }) { Text("Shuffle") }
                 }
             }
-            item { Shelf("Extras", detail.extras, open) }
-            items(detail.trackerScores) { Caption(it.source + " · " + it.value) }
-            item.summary?.let { item { Text(it, style = MaterialTheme.typography.bodyMedium) } }
+            if (detail.extras.isNotEmpty()) row { Shelf("Extras", detail.extras, open) }
+            items(detail.trackerScores) { Box(padding) { Caption(it.source + " · " + it.value) } }
+            item.summary?.let { row { Synopsis(it) } }
             items(detail.children) { child ->
-                Entry(child.title, child.subtitle.orEmpty()) { open(Page.Details(child)) }
+                Box(padding) { Entry(child.title, child.subtitle.orEmpty()) { open(Page.Details(child)) } }
             }
             items(detail.directors + detail.cast) { person ->
-                Entry(person.name, person.role ?: person.kind) { open(Page.Person(person, item.serverId)) }
+                Box(padding) { Entry(person.name, person.role ?: person.kind) { open(Page.Person(person, item.serverId)) } }
             }
-            item { Shelf("More like this", detail.related.filterNot { it.id == item.id && it.serverId == item.serverId }, open) }
+            row { Shelf("More like this", detail.related.filterNot { it.id == item.id && it.serverId == item.serverId }, open) }
         }
     }
 }

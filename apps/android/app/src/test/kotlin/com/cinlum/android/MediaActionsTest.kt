@@ -5,6 +5,13 @@ import org.junit.Test
 import uniffi.cinlum_core.MediaType
 
 class MediaActionsTest {
+    @Test fun synopsisTogglesOnlyIfThereAreMoreThanTwoSentences() {
+        assertNull(synopsisPreview("One short sentence."))
+        assertNull(synopsisPreview("Er kommt. Sie geht!   "))
+        assertEquals("Er kommt. Sie geht!", synopsisPreview("Er kommt. Sie geht! Und dann?"))
+        assertEquals("First? Second.", synopsisPreview("First? Second.\nThird."))
+    }
+
     @Test fun actionsDependOnPlayableAndWatchableTypes() {
         assertTrue(MediaType.EPISODE.canPlay)
         assertTrue(MediaType.EPISODE.canMarkWatched)
