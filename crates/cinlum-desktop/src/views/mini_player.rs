@@ -90,7 +90,7 @@ impl CinlumApp {
             video.seek_dragging = false;
             video.volume_dragging = false;
             if let Some(player) = &video.player {
-                player.invalidate_frame();
+                player.set_video_fit(video.fit_mode, self.mini_player.is_some());
             }
         }
         self.video_touch_hud(cx);
@@ -305,8 +305,8 @@ pub fn render_mini_player(
                                 el.child(
                                     super::player::video_image(
                                         frame,
-                                        video.fit_mode,
-                                        video.zoom,
+                                        crate::state::VideoFit::Fit,
+                                        1.0,
                                         video.video_aspect,
                                         bounds.width,
                                         bounds.height(),

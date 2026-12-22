@@ -1430,7 +1430,16 @@ impl MpvPlayer {
         }
     }
 
-    pub fn set_stretch(&self, enabled: bool) {
+    // Set both properties together: Fit must undo a previous Stretch or Fill
+    // before the renderer produces the next (possibly paused) thumbnail frame.
+    pub fn set_video_fit(&self, fit: cinlum_core::VideoFit, thumbnail: bool) {
+        use cinlum_core::VideoFit;
+        let mode = if thumbnail { VideoFit::Fit } else { fit };
+        self.set_double("panscan", if mode == VideoFit::Fill { 1.0 } else { 0.0 });
+        self.set_stretch(mode == VideoFit::Stretch);
+    }
+
+    fn set_stretch(&self, enabled: bool) {
         self.render.stretch.store(enabled, Ordering::Release);
         let aspect = if enabled {
             let (w, h) = self.render.render_size.lock().unwrap().active;
