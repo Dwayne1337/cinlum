@@ -8,6 +8,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.activity.ComponentActivity
 import androidx.core.view.WindowCompat
@@ -190,7 +191,11 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
         val compact = maxHeight < 500.dp
         val inset = if (wide) 28.dp else 20.dp
         var collapsed by remember(model.tab, current, wide, compact) { mutableStateOf(false) }
-        val threshold = with(LocalDensity.current) { 28.dp.toPx() }
+        val density = LocalDensity.current
+        val threshold = with(density) { 28.dp.toPx() }
+        val thumbnailWidth = if (compact) 176.dp else 224.dp
+        val thumbnailHeight = thumbnailWidth * (9f / 16f)
+        var tabHeight by remember(wide, current, density) { mutableStateOf(0.dp) }
         val scroll = remember(model.tab, current, wide, compact, threshold) {
             object : NestedScrollConnection {
                 private var travel = 0f
@@ -309,12 +314,15 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                         }
                     }
                 }
+                if (mini && !inPiP) Spacer(Modifier.height(thumbnailHeight + 20.dp))
                 MiniPlayer(model.music) { if (current != Page.Music) open(Page.Music) }
                 if (!wide && current == null) {
                     PhoneTabs(model.tab, compact, collapsed, { tab ->
                         collapsed = false
                         select(tab)
-                    }, Modifier.align(Alignment.CenterHorizontally))
+                    }, Modifier.align(Alignment.CenterHorizontally).onSizeChanged {
+                        tabHeight = with(density) { it.height.toDp() }
+                    })
                 }
             }
         }
@@ -327,8 +335,8 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
             }
             // The system PiP window already provides the thumbnail bounds.
             val bounds = if (mini && !inPiP) Modifier.align(Alignment.BottomEnd)
-                .padding(end = 12.dp, bottom = if (wide || current != null) 16.dp else 84.dp)
-                .width(224.dp).aspectRatio(16f / 9).clip(cardShape) else Modifier.fillMaxSize()
+                .padding(end = 12.dp, bottom = tabHeight + 10.dp)
+                .width(thumbnailWidth).height(thumbnailHeight).clip(cardShape) else Modifier.fillMaxSize()
             Box(bounds.background(Color.Black)) {
                 Playback(model, video, mini, inPiP, back = {
                     if (mini) {
