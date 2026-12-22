@@ -16,7 +16,12 @@ def select_runtime(runtimes, platform):
     ]
     if not candidates:
         raise ValueError(f"No installed {platform} Simulator runtime is available")
-    return max(candidates, key=lambda value: tuple(int(n) for n in value["version"].split(".")))
+    # Xcode can list a single-model runtime ahead of the general release
+    # with the same version. Prefer the latter for the iPhone and iPad jobs.
+    return max(candidates, key=lambda value: (
+        tuple(int(n) for n in value["version"].split(".")),
+        len(value.get("supportedDeviceTypes", [])),
+    ))
 
 
 def select_device_type(device_types, runtime, family):

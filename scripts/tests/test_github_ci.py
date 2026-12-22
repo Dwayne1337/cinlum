@@ -450,6 +450,15 @@ class SimulatorSelection(unittest.TestCase):
         with self.assertRaises(ValueError):
             SIMULATOR.select_runtime([runtime("18.0")], "tvOS")
 
+    def test_prefers_general_runtime_when_versions_match(self):
+        prefix = "com.apple.CoreSimulator.SimRuntime.iOS-27-2"
+        general = {"identifier": prefix, "version": "27.2", "isAvailable": True,
+                   "supportedDeviceTypes": [{"identifier": "phone"}, {"identifier": "pad"}]}
+        specialized = {**general, "identifier": prefix + "-iPhone19-4",
+                       "supportedDeviceTypes": [{"identifier": "duo"}]}
+        for choices in ([specialized, general], [general, specialized]):
+            self.assertEqual(SIMULATOR.select_runtime(choices, "iOS"), general)
+
     def test_device_must_match_runtime_and_requested_family(self):
         devices = [{"name": "iPhone 16", "identifier": "phone"}, {"name": "iPad (A16)", "identifier": "pad"}]
         runtime = {"name": "iOS fixture", "supportedDeviceTypes": [devices[1]]}
