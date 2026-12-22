@@ -14,7 +14,8 @@ pub mod watch_together;
 
 use cinlum_core::MediaItem;
 use gpui::{
-    AnyElement, Context, ImageSource, ObjectFit, SharedString, div, img, prelude::*, px, rgb, rgba,
+    AnyElement, Bounds, Context, ImageSource, ObjectFit, Pixels, SharedString, Size, div, img,
+    point, prelude::*, px, rgb, rgba, size,
 };
 pub use velorra::{
     badge_pill, danger_button, danger_icon_button, icon_only_button, icon_svg, primary_icon_button,
@@ -171,8 +172,108 @@ fn page_title(title: impl Into<SharedString>, p: Palette) -> gpui::Div {
         .child(title.into())
 }
 
+const WINDOWS_TITLEBAR_HEIGHT: f32 = 32.0;
+
+/// Bounds of cinlum-root in window coordinates. Only the Windows caption
+/// occupies its own row. The other platforms draw controls over the content.
+pub fn content_bounds(window: &gpui::Window) -> Bounds<Pixels> {
+    layout_content(
+        window.viewport_size(),
+        cfg!(target_os = "windows") && !window.is_fullscreen(),
+    )
+}
+
+fn layout_content(viewport: Size<Pixels>, has_caption: bool) -> Bounds<Pixels> {
+    let top = if has_caption {
+        px(WINDOWS_TITLEBAR_HEIGHT)
+    } else {
+        px(0.)
+    };
+    Bounds::new(
+        point(px(0.), top),
+        size(viewport.width, (viewport.height - top).max(px(0.))),
+    )
+}
+
+#[test]
+fn caption_reserves_one_row_and_fullscreen_restores_the_viewport() {
+    let viewport = size(px(1080.), px(760.));
+    let content = layout_content(viewport, true);
+    assert_eq!(content.origin, point(px(0.), px(32.)));
+    assert_eq!(content.size, size(px(1080.), px(728.)));
+    let fullscreen = layout_content(viewport, false);
+    assert_eq!(fullscreen.size, viewport);
+    assert_eq!(fullscreen.origin, point(px(0.), px(0.)));
+    let tiny = layout_content(size(px(10.), px(8.)), true);
+    assert_eq!(tiny.size.height, px(0.));
+}
+
+#[cfg(target_os = "windows")]
+pub fn windows_titlebar(window: &gpui::Window, p: Palette, show_sidebar: bool) -> impl IntoElement {
+    use gpui::WindowControlArea::{Close, Drag, Max, Min};
+
+    let (player_bg, foreground, hover) = if p.is_light() {
+        (0xffffff, 0x000000, 0xe5e5e5)
+    } else {
+        (0x000000, 0xffffff, 0x292929)
+    };
+    let maximize = if window.is_maximized() {
+        "\u{e923}"
+    } else {
+        "\u{e922}"
+    };
+    // Let GPUI route clicks, double-clicks and dragging through Win32 hit tests.
+    div()
+        .w_full()
+        .h(px(WINDOWS_TITLEBAR_HEIGHT))
+        .flex_none()
+        .flex()
+        .bg(if show_sidebar { p.bg } else { rgb(player_bg) })
+        .text_color(rgb(foreground))
+        .font_family("Segoe MDL2 Assets")
+        .text_size(px(10.0))
+        .child(
+            div()
+                .flex_1()
+                .h_full()
+                .window_control_area(Drag)
+                .when(show_sidebar, |drag| {
+                    drag.child(
+                        div()
+                            .w(px(crate::theme::SIDEBAR_WIDTH))
+                            .h_full()
+                            .bg(p.sidebar)
+                            .border_r_1()
+                            .border_color(p.border),
+                    )
+                }),
+        )
+        .children(
+            [
+                ("window-minimize", Min, "\u{e921}", hover, foreground),
+                ("window-maximize", Max, maximize, hover, foreground),
+                ("window-close", Close, "\u{e8bb}", 0xc42b1c, 0xffffff),
+            ]
+            .into_iter()
+            .map(|(id, area, glyph, hover_bg, hover_fg)| {
+                div()
+                    .id(id)
+                    .w(px(46.0))
+                    .h_full()
+                    .window_control_area(area)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(move |s| s.bg(rgb(hover_bg)).text_color(rgb(hover_fg)))
+                    .child(glyph)
+            }),
+        )
+}
+
 pub fn content_drag_height(window: &gpui::Window) -> f32 {
-    if cfg!(target_os = "linux") && matches!(window.window_decorations(), gpui::Decorations::Server)
+    if cfg!(target_os = "windows")
+        || (cfg!(target_os = "linux")
+            && matches!(window.window_decorations(), gpui::Decorations::Server))
     {
         0.0
     } else {

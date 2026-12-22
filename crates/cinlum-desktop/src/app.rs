@@ -2298,17 +2298,17 @@ impl CinlumApp {
     }
 
     pub fn pump_video_frame(&mut self, window: &mut Window) -> bool {
+        let viewport = views::content_bounds(window).size;
         let render_size = self
             .mini_player
             .as_ref()
             .map(|mini| {
-                let viewport = window.viewport_size();
                 let bounds = mini
                     .bounds
                     .constrained(viewport.width.into(), viewport.height.into());
                 gpui::size(px(bounds.width), px(bounds.height()))
             })
-            .unwrap_or_else(|| window.viewport_size());
+            .unwrap_or(viewport);
         let Some(v) = &mut self.active_video else {
             return false;
         };
@@ -9635,7 +9635,7 @@ impl Render for CinlumApp {
             Destination::MediaDetail { .. } | Destination::CatalogDetail { .. }
         );
 
-        div()
+        let content = div()
             .id("cinlum-root")
             .when(cx.has_global::<crate::theme::Inter>(), |root| {
                 root.font_family("Inter")
@@ -9773,7 +9773,19 @@ impl Render for CinlumApp {
                 views::media_menu::render(self, p, window, cx),
                 |el, menu| el.child(gpui::deferred(menu).with_priority(5)),
             )
-            .child(velorra::window_resize_handles(window))
+            .child(velorra::window_resize_handles(window));
+
+        #[cfg(target_os = "windows")]
+        if !window.is_fullscreen() {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(views::windows_titlebar(window, p, !full_window_video))
+                .child(div().flex_1().min_h(px(0.0)).w_full().child(content))
+                .into_any_element();
+        }
+        content.into_any_element()
     }
 }
 

@@ -1062,6 +1062,15 @@ fn fit(cursor: f32, extent: f32, available: f32) -> (f32, f32) {
     (cursor.clamp(8., (available - length - 8.).max(8.)), length)
 }
 
+fn fit_vertical(cursor: Pixels, height: f32, content: gpui::Bounds<Pixels>) -> (f32, f32) {
+    // Mouse events use window coordinates, while the panel is positioned inside cinlum-root.
+    fit(
+        (cursor - content.origin.y).into(),
+        height.min(624.),
+        content.size.height.into(),
+    )
+}
+
 pub fn render(
     app: &mut CinlumApp,
     p: Palette,
@@ -1078,11 +1087,11 @@ pub fn render(
     if selected_index.is_none() {
         menu.selected = None;
     }
-    let size = window.viewport_size();
+    let content = super::content_bounds(window);
     let (x, w) = fit(
         menu.position.x.into(),
         if menu.panel.is_some() { 350. } else { 302. },
-        size.width.into(),
+        content.size.width.into(),
     );
     let height = rows
         .iter()
@@ -1096,7 +1105,7 @@ pub fn render(
         })
         .sum::<f32>()
         + 58.;
-    let (y, h) = fit(menu.position.y.into(), height.min(624.), size.height.into());
+    let (y, h) = fit_vertical(menu.position.y, height, content);
     let list = div()
         .id("card-menu-scroll")
         .min_h_0()
@@ -1298,6 +1307,16 @@ mod tests {
         );
         assert_eq!(selected_index(&selection, &[Row::note("Updating")]), None);
         assert_eq!(selected_index(&selection, &[]), None);
+    }
+
+    #[test]
+    fn menu_tracks_the_window_pointer_and_stays_above_the_bottom_edge() {
+        let viewport = gpui::size(px(1080.), px(760.));
+        let content = super::super::layout_content(viewport, true);
+        assert_eq!(fit_vertical(px(150.), 300., content), (118., 300.));
+        assert_eq!(fit_vertical(px(750.), 300., content), (420., 300.));
+        let fullscreen = super::super::layout_content(viewport, false);
+        assert_eq!(fit_vertical(px(150.), 300., fullscreen), (150., 300.));
     }
 
     #[test]

@@ -784,7 +784,7 @@ pub fn render_panel(
             rows.push(note(p, "Esc closes menus before exiting playback."));
         }
     }
-    let height: f32 = window.viewport_size().height.into();
+    let height: f32 = super::content_bounds(window).size.height.into();
     let panel = player_menu_surface(this, "player-settings-panel", p, cx)
         .w(px(360.0))
         .max_h(px((height - 110.0).max(200.0)))
