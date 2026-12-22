@@ -26,7 +26,7 @@ struct tvOSRootView: View {
                 tvOSLibrariesView()
             }
             .tabItem { Label("Libraries", systemImage: "rectangle.stack.fill") }
-            .tag(SidebarDestination.playlists)
+            .tag(SidebarDestination.libraries)
             if appState.sidebarVisible("watchlist") {
                 NavigationStack { WatchlistView() }
                     .tabItem { Label("Watchlist", systemImage: "bookmark") }
@@ -103,6 +103,14 @@ private struct tvOSLibrariesView: View {
 
     var body: some View {
         ScrollView {
+            if appState.sidebarVisible("playlists") {
+                NavigationLink {
+                    PlaylistsView()
+                } label: {
+                    Label("Playlists", systemImage: "music.note.list")
+                }
+                .padding(.vertical, 24)
+            }
             if appState.libraries.isEmpty {
                 VStack(spacing: 24) {
                     Image(systemName: "server.rack")

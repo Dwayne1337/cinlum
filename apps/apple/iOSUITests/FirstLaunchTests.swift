@@ -77,6 +77,9 @@ final class FirstLaunchTests: XCTestCase {
             tap(app.buttons["From Your Servers"])
             XCTAssertTrue(app.navigationBars["From Your Servers"].waitForExistence(timeout: transition))
             tap(app.navigationBars["From Your Servers"].buttons.firstMatch)
+            tap(app.buttons["Playlists"])
+            XCTAssertTrue(app.staticTexts["No Playlists"].waitForExistence(timeout: transition))
+            tap(app.navigationBars["Playlists"].buttons.firstMatch)
             for orientation in [UIDeviceOrientation.landscapeLeft, .landscapeRight] {
                 XCUIDevice.shared.orientation = orientation
                 XCTAssertTrue(destination("Library").wait(for: \.isSelected, toEqual: true, timeout: transition))

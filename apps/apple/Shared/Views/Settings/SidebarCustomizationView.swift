@@ -32,11 +32,11 @@ struct SidebarCustomizationView: View {
     private var shortcuts: [SidebarShortcut] {
         let all = SidebarShortcut.main + SidebarShortcut.more
         #if os(tvOS)
-        return all.filter { ["discover", "explore", "watchlist", "search", "liveTV", "watchTogether"].contains($0.id) }
+        return all.filter { ["discover", "explore", "watchlist", "playlists", "search", "liveTV", "watchTogether"].contains($0.id) }
         #elseif os(iOS)
         if sizeClass == .compact {
             return all.filter { shortcut in
-                return ["discover", "explore", "liveTV", "downloads", "watchTogether"].contains(shortcut.id)
+                return ["discover", "explore", "playlists", "liveTV", "downloads", "watchTogether"].contains(shortcut.id)
             }
         }
         return all

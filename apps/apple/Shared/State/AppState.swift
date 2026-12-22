@@ -82,6 +82,7 @@ enum SidebarDestination: Hashable {
     case explore
     case watchlist
     case search
+    case libraries
     case library(String) // "\(serverId)::\(libraryId)"
     case playlists
     case liveTV
@@ -91,8 +92,8 @@ enum SidebarDestination: Hashable {
 
     func tvTab(hidden: [String]) -> SidebarDestination {
         switch self {
-        case .home, .playlists, .settings: return self
-        case .library: return .playlists
+        case .home, .libraries, .settings: return self
+        case .library, .playlists: return .libraries
         case .downloads: return .home
         case .discover: return hidden.contains("discover") ? .home : self
         case .watchlist: return hidden.contains("watchlist") ? .home : self
@@ -105,7 +106,7 @@ enum SidebarDestination: Hashable {
 
     var libraryPath: [SidebarDestination] {
         switch self {
-        case .discover, .liveTV, .downloads, .watchTogether, .explore, .library: return [self]
+        case .discover, .playlists, .liveTV, .downloads, .watchTogether, .explore, .library: return [self]
         default: return []
         }
     }

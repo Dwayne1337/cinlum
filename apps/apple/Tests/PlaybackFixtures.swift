@@ -134,16 +134,17 @@ enum PlaybackFixtures {
     static func run() async throws {
         checkMpvStall()
         try checkFormatScan()
-        for destination: SidebarDestination in [.library("A::1"), .explore, .liveTV, .downloads, .watchTogether] {
+        for destination: SidebarDestination in [.library("A::1"), .playlists, .explore, .liveTV, .downloads, .watchTogether] {
             precondition(destination.libraryPath == [destination])
         }
-        precondition(SidebarDestination.playlists.libraryPath.isEmpty && SidebarDestination.search.libraryPath.isEmpty)
+        precondition(SidebarDestination.libraries.libraryPath.isEmpty && SidebarDestination.search.libraryPath.isEmpty)
         for (tab, key): (SidebarDestination, String) in [(.liveTV, "liveTV"), (.discover, "discover"),
-                (.explore, "explore"), (.search, "search"), (.watchTogether, "watchTogether")] {
+                (.explore, "explore"), (.watchlist, "watchlist"), (.search, "search"), (.watchTogether, "watchTogether")] {
             precondition(tab.tvTab(hidden: [key]) == .home && tab.tvTab(hidden: []) == tab)
         }
         precondition(SidebarDestination.downloads.tvTab(hidden: []) == .home)
-        precondition(SidebarDestination.library("A::1").tvTab(hidden: []) == .playlists)
+        precondition(SidebarDestination.library("A::1").tvTab(hidden: []) == .libraries)
+        precondition(SidebarDestination.playlists.tvTab(hidden: []) == .libraries)
         precondition(AudioQualityPreset.kbps192.preferredBitRate == 192_000)
         precondition(AudioQualityPreset.original.preferredBitRate == 0)
         precondition(PlaybackOutput.videoOptions(hdr: true)["target-peak"] == nil)

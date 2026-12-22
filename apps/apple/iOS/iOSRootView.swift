@@ -19,8 +19,8 @@ struct iOSRootView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     private var libraryPath: Binding<[SidebarDestination]> {
         Binding(get: { appState.selection?.libraryPath ?? [] }, set: { path in
-            guard selectedTab.wrappedValue == .playlists else { return }
-            appState.selection = path.last ?? .playlists
+            guard selectedTab.wrappedValue == .libraries else { return }
+            appState.selection = path.last ?? .libraries
         })
     }
 
@@ -28,7 +28,7 @@ struct iOSRootView: View {
         Binding(get: {
             switch appState.selection ?? .home {
             case .home, .watchlist, .search, .settings: return appState.selection ?? .home
-            default: return .playlists
+            default: return .libraries
             }
         }, set: { appState.selection = $0 })
     }
@@ -89,6 +89,25 @@ struct iOSRootView: View {
         appState.connectScene(window.id)
     }
 
+    private var libraryIndex: some View {
+        iOSLibrariesIndexView()
+            .navigationDestination(for: SidebarDestination.self) { destination in
+                switch destination {
+                case .discover: DiscoverView()
+                case .playlists: PlaylistsView()
+                case .liveTV: LiveTVView()
+                case .downloads: DownloadsView()
+                case .watchTogether: WatchTogetherView()
+                case .explore: ExploreView()
+                case .library(let key):
+                    if let library = appState.libraries.first(where: { $0.scopedID == key }) {
+                        LibraryView(section: library)
+                    }
+                default: EmptyView()
+                }
+            }
+    }
+
     private var iPhoneTabView: some View {
         TabView(selection: selectedTab) {
             NavigationStack {
@@ -98,24 +117,10 @@ struct iOSRootView: View {
             .tag(SidebarDestination.home)
 
             NavigationStack(path: libraryPath) {
-                iOSLibrariesIndexView()
-                    .navigationDestination(for: SidebarDestination.self) { destination in
-                        switch destination {
-                        case .discover: DiscoverView()
-                        case .liveTV: LiveTVView()
-                        case .downloads: DownloadsView()
-                        case .watchTogether: WatchTogetherView()
-                        case .explore: ExploreView()
-                        case .library(let key):
-                            if let library = appState.libraries.first(where: { $0.scopedID == key }) {
-                                LibraryView(section: library)
-                            }
-                        default: EmptyView()
-                        }
-                    }
+                libraryIndex
             }
             .toolbar(.hidden, for: .tabBar)
-            .tag(SidebarDestination.playlists)
+            .tag(SidebarDestination.libraries)
 
             NavigationStack {
                 WatchlistView().browseHeader("Watchlist") {}
@@ -141,7 +146,7 @@ struct iOSRootView: View {
                 MusicMiniPlayerView(music: appState.musicPlayer)
                 HStack(spacing: 0) {
                     tab(.home, "Home", "house")
-                    tab(.playlists, "Library", "rectangle.stack")
+                    tab(.libraries, "Library", "rectangle.stack")
                     tab(.watchlist, "Watchlist", "bookmark")
                     tab(.search, "Search", "magnifyingglass")
                     tab(.settings, "Settings", "gearshape")
@@ -246,7 +251,8 @@ struct iOSRootView: View {
                         } else {
                             HomeView()
                         }
-                    case .playlists: iPadPlaylistsView()
+                    case .libraries: libraryIndex
+                    case .playlists: PlaylistsView()
                     case .liveTV: LiveTVView()
                     case .downloads: DownloadsView()
                     case .watchTogether: WatchTogetherView()
@@ -358,61 +364,5 @@ private struct BrowseHeader<Actions: View>: ViewModifier {
                 .padding(.trailing, 10)
                 .background(CinlumTheme.background(for: appState.settings.themeMode))
             }
-    }
-}
-
-private struct iPadPlaylistsView: View {
-    @EnvironmentObject private var appState: AppState
-    @State private var items: [MediaItem]?
-    @State private var failure: String?
-    @State private var request = UUID()
-
-    var body: some View {
-        List(items ?? [], id: \.scopedID) { item in
-            NavigationLink {
-                MediaDetailView(serverId: item.serverId, itemId: item.id, previewItem: item)
-            } label: {
-                Label {
-                    VStack(alignment: .leading) {
-                        Text(item.title)
-                        Text(item.serverName).font(.subheadline).foregroundStyle(.secondary)
-                    }
-                } icon: { Image(systemName: "music.note.list") }
-            }
-        }
-        .overlay {
-            if let failure {
-                ContentUnavailableView {
-                    Label("Couldn’t Load Playlists", systemImage: "wifi.exclamationmark")
-                } description: {
-                    Text(failure)
-                } actions: {
-                    Button("Retry") { Task { await load() } }
-                }
-            } else if items == nil {
-                ProgressView()
-            } else if items?.isEmpty == true {
-                ContentUnavailableView("No Playlists", systemImage: "music.note.list",
-                    description: Text("Playlists from your connected Plex servers appear here."))
-            }
-        }
-        .navigationTitle("Playlists")
-        .task(id: appState.profileRevision) { await load() }
-        .refreshable { await load() }
-    }
-
-    private func load() async {
-        let id = UUID()
-        request = id
-        failure = nil
-        do {
-            let playlists = try await appState.engine.getPlaylists()
-            guard !Task.isCancelled, id == request else { return }
-            items = playlists
-        } catch {
-            guard !Task.isCancelled, id == request else { return }
-            items = nil
-            failure = error.userFacingMessage
-        }
     }
 }
