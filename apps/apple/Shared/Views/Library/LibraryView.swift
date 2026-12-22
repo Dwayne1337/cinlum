@@ -26,6 +26,10 @@ struct LibraryView: View {
     @State private var folderStack: [(id: String, title: String)] = []
     @State private var selectedItem: MediaItem?
     @State private var shuffle = LibraryShuffle()
+    #if os(iOS)
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var typeSize
+    #endif
 
     private let alphabet = ["#"] + (65...90).map { String(UnicodeScalar($0)) }
 
@@ -70,9 +74,11 @@ struct LibraryView: View {
                         #if os(iOS)
                         GeometryReader { proxy in
                             let available = max(1, proxy.size.width - 2 * CinlumLayout.inset)
-                            let columns = max(2, Int((available + 14) / 148))
-                            let width = max(1, (available - 14 * CGFloat(columns - 1)) / CGFloat(columns))
-                            libraryGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: columns), width: width)
+                            let gap: CGFloat = 9
+                            let minimum: CGFloat = typeSize.isAccessibilitySize ? 158 : (available >= 560 ? 118 : 96)
+                            let columns = max(1, Int((available + gap) / (minimum + gap)))
+                            let width = (available - gap * CGFloat(columns - 1)) / CGFloat(columns)
+                            libraryGrid(columns: Array(repeating: GridItem(.flexible(), spacing: gap), count: columns), width: width)
                         }
                         #else
                         let cardWidth: CGFloat = CinlumLayout.tv(section.kind == .music ? 168 : 162, 268)
@@ -189,7 +195,7 @@ struct LibraryView: View {
     private func libraryGrid(columns: [GridItem], width: CGFloat? = nil) -> some View {
         let query = browseQuery
         return ScrollView {
-            LazyVGrid(columns: columns, alignment: .leading, spacing: 24) {
+            LazyVGrid(columns: columns, alignment: .leading, spacing: width == nil ? 24 : 14) {
                 ForEach(items, id: \.id) { item in
                     MediaCardView(
                         item: item,
@@ -222,66 +228,101 @@ struct LibraryView: View {
                 }
             }
             .padding(.horizontal, CinlumLayout.inset)
-            .padding(.vertical, 20)
+            .padding(.vertical, width == nil ? 20 : 10)
             .blendedScrollbars()
             if isLoading { ProgressView("Loading more…").padding() }
         }
     }
 
     #if os(iOS)
+    private func libraryChip(_ title: String, _ symbol: String, active: Bool = false) -> some View {
+        Label(title, systemImage: symbol)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(active ? Color.black : Color.primary)
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(active ? accentColor : Color.primary.opacity(0.09), in: Capsule())
+            .environment(\.colorScheme, active ? .dark : colorScheme)
+            .frame(minHeight: 44).contentShape(Rectangle())
+            .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
     private var phoneFilterBar: some View {
-        HStack(spacing: 12) {
-            if !folderStack.isEmpty {
-                Button("Parent folder", systemImage: "arrow.up.left") {
-                    folderStack.removeLast()
-                    reload()
-                }.labelStyle(.iconOnly)
-            }
-            VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                if !folderStack.isEmpty {
+                    Button("Parent folder", systemImage: "arrow.up.left") {
+                        folderStack.removeLast()
+                        reload()
+                    }.labelStyle(.iconOnly).frame(width: 44, height: 44)
+                }
                 Label(appState.librarySource(section), systemImage: section.kind.libraryIcon)
-                    .font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                HStack(spacing: 5) {
-                    if unwatchedOnly { Text("Unwatched ·") }
-                    if let totalCount { Text("\(totalCount) titles") }
-                    else { Text("\(items.count) \(items.count == 1 ? "item" : "items")") }
-                }.font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+                Text("· \(totalCount ?? Int32(items.count)) titles").fixedSize()
+                Spacer(minLength: 0)
+                shuffleButton.labelStyle(.iconOnly)
             }
-            Spacer()
-            Menu {
-                Picker("Sort by", selection: $sortBy) {
-                    Text("Title").tag("title")
-                    Text("Year").tag("year")
-                    Text("Rating").tag("rating")
-                    Text("Recently Added").tag("added")
-                    Text("Duration").tag("duration")
-                }
-                .disabled(!supportsFilters)
-                Button(sortDescending ? "Sort Ascending" : "Sort Descending", systemImage: sortDescending ? "arrow.up" : "arrow.down") {
-                    sortDescending.toggle()
-                    reload()
-                }
-                .disabled(!supportsFilters)
-                Divider()
-                if !folderMode && !collectionsMode {
-                    Menu("Starts with") {
-                        Picker("Initial", selection: $selectedLetter) {
-                            Text("All titles").tag(String?.none)
-                            ForEach(alphabet, id: \.self) { Text($0).tag(Optional($0)) }
+            .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+            .padding(.horizontal, CinlumLayout.inset)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    if supportsFilters {
+                        Button {
+                            unwatchedOnly.toggle()
+                            reload()
+                        } label: {
+                            libraryChip("Unwatched", unwatchedOnly ? "checkmark" : "eye.slash", active: unwatchedOnly)
+                        }
+                        .accessibilityIdentifier("library.unwatched")
+                    }
+                    Menu {
+                        if !folderMode && !collectionsMode {
+                            Menu("Starts with") {
+                                Picker("Initial", selection: Binding(get: { selectedLetter }, set: {
+                                    selectedLetter = $0
+                                    reload()
+                                })) {
+                                    Text("All titles").tag(String?.none)
+                                    ForEach(alphabet, id: \.self) { Text($0).tag(Optional($0)) }
+                                }
+                            }
+                        }
+                        additionalFilters
+                        if collectionsMode { collectionFilter }
+                    } label: {
+                        let count = [selectedLetter != nil, favoritesOnly, folderMode].filter { $0 }.count
+                        libraryChip(count == 0 ? "Filters" : "Filters (\(count))", "line.3.horizontal.decrease", active: count > 0)
+                    }
+                    if supportsFilters {
+                        Menu {
+                            Picker("Sort by", selection: Binding(get: { sortBy }, set: {
+                                sortBy = $0
+                                reload()
+                            })) {
+                                Text("Title").tag("title")
+                                Text("Year").tag("year")
+                                Text("Rating").tag("rating")
+                                Text("Recently Added").tag("added")
+                                Text("Duration").tag("duration")
+                            }
+                            Button(sortDescending ? "Sort Ascending" : "Sort Descending",
+                                   systemImage: sortDescending ? "arrow.up" : "arrow.down") {
+                                sortDescending.toggle()
+                                reload()
+                            }
+                        } label: {
+                            libraryChip("Sort", sortDescending ? "arrow.down" : "arrow.up")
                         }
                     }
+                    Button(action: toggleCollections) {
+                        libraryChip("Collections", "square.stack", active: collectionsMode)
+                    }
                 }
-                filterControls
-            } label: {
-                let active = unwatchedOnly || favoritesOnly || folderMode || collectionsMode || selectedLetter != nil
-                Image(systemName: active ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                    .font(.title2).frame(width: 44, height: 44)
+                .buttonStyle(.plain)
+                .padding(.horizontal, CinlumLayout.inset)
             }
-            .accessibilityLabel("Sort and filter")
-            .onChange(of: sortBy) { _, _ in reload() }
-            .onChange(of: selectedLetter) { _, _ in reload() }
-            shuffleButton.labelStyle(.iconOnly).frame(width: 44, height: 44)
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         }
-        .padding(.horizontal, CinlumLayout.inset).padding(.vertical, 8)
+        .padding(.bottom, 4)
         .navigationTitle(folderStack.last?.title ?? section.title)
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -371,6 +412,11 @@ struct LibraryView: View {
             reload()
         }.disabled(!supportsFilters)
 
+        additionalFilters
+        collectionFilter
+    }
+
+    @ViewBuilder private var additionalFilters: some View {
         if section.serverType != .plex {
             filterPill("Favorites", active: favoritesOnly) {
                 favoritesOnly.toggle()
@@ -389,14 +435,18 @@ struct LibraryView: View {
                 reload()
             }
         }
+    }
 
-        filterPill("Collections", active: collectionsMode) {
-            folderStack = []
-            selectedLetter = nil
-            collectionsMode.toggle()
-            folderMode = false
-            reload()
-        }
+    private var collectionFilter: some View {
+        filterPill("Collections", active: collectionsMode, action: toggleCollections)
+    }
+
+    private func toggleCollections() {
+        folderStack = []
+        selectedLetter = nil
+        collectionsMode.toggle()
+        folderMode = false
+        reload()
     }
 
     private var shuffleButton: some View {

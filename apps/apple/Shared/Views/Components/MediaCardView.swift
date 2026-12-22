@@ -42,7 +42,11 @@ struct MediaCardView: View {
         if let gridWidth {
             return CGSize(width: gridWidth, height: style == .square ? gridWidth : gridWidth * 1.5)
         }
+        #if os(iOS)
+        let scale: CGFloat = appState.settings.forceTvMode ? 1.22 : 0.78
+        #else
         let scale: CGFloat = CinlumLayout.tv(1, 1.6) * (appState.settings.forceTvMode ? 1.22 : 1)
+        #endif
         switch style {
         case .poster: return CGSize(width: 158 * scale, height: 237 * scale)
         case .landscape: return CGSize(width: 280 * scale, height: 158 * scale)
@@ -92,7 +96,7 @@ struct MediaCardView: View {
     }
 
     private var poster: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: gridWidth == nil ? 8 : 5) {
             // Strictly fixed-size poster/backdrop container — no Spacer overflow!
             ZStack(alignment: .bottomLeading) {
                 artworkView
@@ -114,10 +118,12 @@ struct MediaCardView: View {
                         if let res = item.badges.resolution {
                             BadgePill(text: res, tint: .black.opacity(0.68))
                         }
-                        if item.badges.isDolbyVision {
-                            BadgePill(text: "DV", tint: .indigo.opacity(0.9))
-                        } else if item.badges.isHdr {
-                            BadgePill(text: "HDR", tint: .orange.opacity(0.9))
+                        if dimensions.width >= 126 || item.badges.resolution == nil {
+                            if item.badges.isDolbyVision {
+                                BadgePill(text: "DV", tint: .indigo.opacity(0.9))
+                            } else if item.badges.isHdr {
+                                BadgePill(text: "HDR", tint: .orange.opacity(0.9))
+                            }
                         }
                         Spacer(minLength: 4)
                         if item.isWatched {
@@ -126,8 +132,21 @@ struct MediaCardView: View {
                                 .foregroundStyle(.white, accentColor)
                                 .shadow(color: .black.opacity(0.5), radius: 3)
                         }
+                        #if os(iOS)
+                        if !item.isWatched, item.mediaType == .show, let count = item.leafCount,
+                           count > (item.viewedLeafCount ?? 0) {
+                            let remaining = count - (item.viewedLeafCount ?? 0)
+                            Text(String(remaining))
+                                .font(.caption2.bold().monospacedDigit()).foregroundStyle(.black)
+                                .padding(.horizontal, 6).padding(.vertical, 3)
+                                .background(accentColor, in: Capsule())
+                                .environment(\.colorScheme, .dark)
+                                .accessibilityLabel("\(remaining) unwatched episodes")
+                        }
+                        #endif
                     }
-                    .padding(8)
+                    .lineLimit(1)
+                    .padding(dimensions.width < 126 ? 5 : 8)
                     Spacer(minLength: 0)
                 }
                 .frame(width: dimensions.width, height: dimensions.height)
