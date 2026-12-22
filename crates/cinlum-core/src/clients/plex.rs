@@ -545,7 +545,7 @@ impl PlexClient {
         self.metadata_route(server).await.map(|route| route.base)
     }
 
-    async fn cached_route(&self, server: &ServerConnection, scope: RouteScope) -> Option<String> {
+    fn route_key(server: &ServerConnection, scope: RouteScope) -> String {
         // Keep manual routes and linked metadata separate from HTTPS writes,
         // even if the same server ID and credentials are reused.
         let mut key = plex_connection_key(server);
@@ -555,7 +555,11 @@ impl PlexClient {
             RouteScope::LinkedProxyWrite => key.insert_str(0, "trusted-write:"),
             RouteScope::LinkedWrite => key.insert_str(0, "direct-write:"),
         }
-        let slot = self.connections.get(key);
+        key
+    }
+
+    async fn cached_route(&self, server: &ServerConnection, scope: RouteScope) -> Option<String> {
+        let slot = self.connections.get(Self::route_key(server, scope));
         let mut connection = slot.lock().await;
         if let Some((checked, url)) = connection.as_ref()
             && checked.elapsed() < freshness(url)
@@ -1168,6 +1172,53 @@ impl PlexClient {
         self.get_detail_with_options(server, item_id, 0, false)
             .await
             .map(|(detail, _, _)| detail)
+    }
+
+    /// Season navigation needs the complete child list, but not related hubs or extras.
+    pub(crate) async fn series_overview(
+        &self,
+        server: &ServerConnection,
+        item_id: &str,
+    ) -> Result<MediaDetail> {
+        let read = || async {
+            self.get_detail_with_options(server, item_id, 0, true)
+                .await
+                .map(|(detail, _, _)| detail)
+        };
+        let member = self.route_member(server)?;
+        let load = async {
+            match tokio::time::timeout(Duration::from_secs(5), read()).await {
+                Err(_) | Ok(Err(CinlumError::Network { .. })) => {}
+                Ok(result) => return result,
+            }
+            // A failed probe is cached for a second and a dead connection can
+            // still have a positive entry. Recheck only this registration's
+            // metadata route, once, through the usual identity and link checks.
+            let failed_at = Instant::now();
+            if !self.route_link_current(server, member.as_deref()) {
+                return Err(CinlumError::Network {
+                    message: "Plex connection changed. Refresh the server and try again.".into(),
+                });
+            }
+            let scope = if member.is_some() {
+                RouteScope::LinkedMetadata
+            } else {
+                RouteScope::Manual
+            };
+            {
+                let slot = self.connections.get(Self::route_key(server, scope));
+                let mut cached = slot.lock().await;
+                if cached.as_ref().is_some_and(|(at, _)| *at <= failed_at) {
+                    *cached = None;
+                }
+            }
+            read().await
+        };
+        tokio::time::timeout(Duration::from_secs(12), load)
+            .await
+            .map_err(|_| CinlumError::Network {
+                message: "The server did not respond in time. Please try again.".into(),
+            })?
     }
 
     pub async fn get_playback_detail(
@@ -5313,6 +5364,72 @@ mod detail_loading_tests {
                 .collect::<Vec<_>>(),
             ["1", "2", "3"]
         );
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn series_navigation_rechecks_an_unavailable_route_and_loads_only_the_seasons() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = fixture_server(format!("http://{}", listener.local_addr().unwrap()));
+        let fixture = tokio::spawn(async move {
+            let (mut probe, _) = listener.accept().await.unwrap();
+            let request = read_fixture_headers(&mut probe).await;
+            assert!(request.starts_with("GET /identity "));
+            assert!(!request.to_ascii_lowercase().contains("x-plex-token"));
+            drop(probe);
+            serve_test_identity(&listener, "m").await;
+            for (path, body) in [
+                (
+                    "GET /library/metadata/1?includeGuids=1 ",
+                    r#"{"MediaContainer":{"Metadata":[{"ratingKey":"1","type":"show","childCount":1}]}}"#,
+                ),
+                (
+                    "GET /library/metadata/1/children ",
+                    r#"{"MediaContainer":{"size":2,"Directory":[{"key":"/library/metadata/1/allLeaves"}],"Metadata":[{"ratingKey":"2","type":"season","index":6}]}}"#,
+                ),
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                assert!(read_fixture_headers(&mut socket).await.starts_with(path));
+                socket.write_all(format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()
+                ).as_bytes()).await.unwrap();
+            }
+        });
+        let client = PlexClient::new("test".into());
+        let detail = client.series_overview(&server, "1").await.unwrap();
+        assert_eq!(detail.children.len(), 1);
+        assert_eq!(detail.children[0].index_number, Some(6));
+        fixture.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn series_navigation_retries_failed_children_but_never_skips_identity_or_auth() {
+        let show = (
+            "GET /library/metadata/1?includeGuids=1 ",
+            "200 OK",
+            r#"{"MediaContainer":{"Metadata":[{"ratingKey":"1","type":"show","childCount":1}]}}"#,
+        );
+        let (server, task) = plex_responses(vec![
+            show,
+            ("GET /library/metadata/1/children ", "503 Unavailable", ""),
+            (
+                "GET /identity ",
+                "200 OK",
+                r#"{"MediaContainer":{"machineIdentifier":"different"}}"#,
+            ),
+        ])
+        .await;
+        let client = PlexClient::new("test".into());
+        assert!(matches!(
+            client.series_overview(&server, "1").await,
+            Err(CinlumError::Network { .. })
+        ));
+        task.await.unwrap();
+        let (server, task) = plex_responses(vec![(show.0, "403 Forbidden", "")]).await;
+        assert!(matches!(
+            client.series_overview(&server, "1").await,
+            Err(CinlumError::Auth { .. })
+        ));
         task.await.unwrap();
     }
 
