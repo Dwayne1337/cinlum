@@ -82,6 +82,10 @@ struct MobileLayoutSettings: View {
     private var homeRows: some View {
         let rows = appState.orderedHomeHubs
         return Section("Sections") {
+            if !appState.servers.isEmpty {
+                Toggle("Featured Banner", isOn: Binding(get: { appState.homeFeaturedVisible },
+                    set: { appState.setHomeSectionVisible("featured", visible: $0) }))
+            }
             if rows.isEmpty { Text("Home sections appear when your server provides them.").foregroundStyle(.secondary) }
             ForEach(rows, id: \.id) { hub in
                 Toggle(isOn: Binding(get: { appState.homeSectionVisible(hub.id) },

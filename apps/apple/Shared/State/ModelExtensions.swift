@@ -15,6 +15,24 @@ struct DetailEntry: Identifiable {
     var id: ID { ID(position: position, server: item.serverId, item: item.id) }
 }
 
+extension Array where Element == Hub {
+    // Use one title per visible shelf first, then fill any remaining slots in shelf order.
+    var spotlightItems: [MediaItem] {
+        let rows = map { hub in
+            hub.items.filter { $0.mediaType == .movie || $0.mediaType == .show || $0.mediaType == .episode }
+        }
+        var seen = Set<String>()
+        var result: [MediaItem] = []
+        for row in [rows.compactMap(\.first)] + rows {
+            for item in row where seen.insert(item.scopedID).inserted {
+                result.append(item)
+                if result.count == 5 { return result }
+            }
+        }
+        return result
+    }
+}
+
 extension Array where Element == MediaItem {
     mutating func updateWatched(_ updated: MediaItem) {
         for index in indices where self[index].serverId == updated.serverId && self[index].id == updated.id {

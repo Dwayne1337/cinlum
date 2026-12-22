@@ -1,5 +1,35 @@
 import SwiftUI
 
+struct MobileMediaTitle: View {
+    let item: MediaItem
+    var centered = false
+
+    private var title: some View {
+        Text(item.title)
+            .font(.system(.largeTitle, design: .rounded, weight: .heavy))
+            .foregroundStyle(.white)
+            .lineLimit(centered ? 2 : nil)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    var body: some View {
+        if item.mediaType == .show || item.mediaType == .movie,
+           let logo = item.clearLogoUrl.flatMap(URL.init(string:)) {
+            AsyncImage(url: logo) { phase in
+                if case .success(let image) = phase {
+                    image.resizable().scaledToFit()
+                        .frame(maxWidth: 260, maxHeight: 76, alignment: centered ? .center : .leading)
+                        .accessibilityLabel(item.title)
+                } else {
+                    title
+                }
+            }
+        } else {
+            title
+        }
+    }
+}
+
 struct MobileDetailTitle: View {
     let item: MediaItem
     let badges: MediaBadges
@@ -14,29 +44,9 @@ struct MobileDetailTitle: View {
                 audio, badges.isAtmos ? "Atmos" : nil].compactMap { $0 }.filter { !$0.isEmpty }
     }
 
-    private var title: some View {
-        Text(item.title)
-            .font(.system(.largeTitle, design: .rounded, weight: .heavy))
-            .foregroundStyle(.white)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if item.mediaType == .show || item.mediaType == .movie,
-               let logo = item.clearLogoUrl.flatMap(URL.init(string:)) {
-                AsyncImage(url: logo) { phase in
-                    if case .success(let image) = phase {
-                        image.resizable().scaledToFit()
-                            .frame(maxWidth: 260, maxHeight: 76, alignment: .leading)
-                            .accessibilityLabel(item.title)
-                    } else {
-                        title
-                    }
-                }
-            } else {
-                title
-            }
+            MobileMediaTitle(item: item)
             if !facts.isEmpty || item.rating != nil || item.audienceRating != nil {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {

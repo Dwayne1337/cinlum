@@ -27,10 +27,8 @@ private struct MediaFeedView: View {
     private var visibleHubs: [Hub] { isHome ? appState.visibleHomeHubs : appState.discoveryHubs }
     #if os(iOS)
     @Environment(\.verticalSizeClass) private var heightClass
-    private var showsFeatured: Bool { !isHome }
-    #else
-    private var showsFeatured: Bool { !isHome || appState.homeFeaturedVisible }
     #endif
+    private var showsFeatured: Bool { !isHome || appState.homeFeaturedVisible }
     private var heroItem: MediaItem? { isHome ? appState.homeFeaturedItem : appState.discoveryFeaturedItem }
 
     var body: some View {
@@ -94,9 +92,16 @@ private struct MediaFeedView: View {
                     }
                     .frame(maxWidth: .infinity, minHeight: 420)
                 } else {
+                    #if os(iOS)
+                    if showsFeatured {
+                        MobileSpotlight(items: visibleHubs.spotlightItems) { selectedItem = $0 }
+                            .padding(.horizontal, CinlumLayout.inset)
+                    }
+                    #else
                     if showsFeatured, let hero = heroItem {
                         heroSpotlight(hero)
                     }
+                    #endif
 
                     if isHome && visibleHubs.isEmpty {
                         VStack(spacing: 12) {
@@ -189,6 +194,7 @@ private struct MediaFeedView: View {
         #endif
     }
 
+    #if !os(iOS)
     private var homeControls: some View {
         HStack(spacing: CinlumLayout.tv(6, 24)) {
             if isHome {
@@ -215,11 +221,7 @@ private struct MediaFeedView: View {
     }
 
     private var heroHeight: CGFloat {
-        #if os(iOS)
-        heightClass == .compact ? 240 : 380
-        #else
         CinlumLayout.tv(500, 610)
-        #endif
     }
 
     private func heroSpotlight(_ item: MediaItem) -> some View {
@@ -244,11 +246,7 @@ private struct MediaFeedView: View {
             .frame(height: heroHeight)
             .clipped()
 
-            #if os(iOS)
-            let shade: [Color] = [.black.opacity(0.2), .black.opacity(0.35), .black.opacity(0.8), .black.opacity(0.95)]
-            #else
             let shade: [Color] = [.black.opacity(0.25), .clear, CinlumTheme.background(for: appState.settings.themeMode).opacity(0.65), CinlumTheme.background(for: appState.settings.themeMode)]
-            #endif
             LinearGradient(
                 colors: shade,
                 startPoint: .top,
@@ -261,7 +259,6 @@ private struct MediaFeedView: View {
             TVArtworkShade()
             #endif
 
-            #if !os(iOS)
             // Floating translucent reload button in top-right corner of banner
             VStack {
                 HStack {
@@ -273,7 +270,6 @@ private struct MediaFeedView: View {
                 Spacer()
             }
 
-            #endif
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: CinlumLayout.tv(6, 24)) {
                     if let res = item.badges.resolution { BadgePill(text: res) }
@@ -284,9 +280,6 @@ private struct MediaFeedView: View {
                 }
 
                 Text(item.title)
-                    #if os(iOS)
-                    .lineLimit(2).minimumScaleFactor(0.75)
-                    #endif
                     .font(.system(size: CinlumLayout.tv(40, 64), weight: .heavy, design: .rounded))
                     .foregroundStyle(.white)
                     .shadow(radius: 8)
@@ -337,17 +330,14 @@ private struct MediaFeedView: View {
                 #endif
                 .padding(.top, CinlumLayout.tv(6, 20))
             }
-            #if os(iOS)
-            .padding(20)
-            .environment(\.colorScheme, .dark)
-            #else
             .padding(32)
-            #endif
         }
         .frame(maxWidth: .infinity)
         .frame(height: heroHeight)
         .clipped()
     }
+
+    #endif
 
     private var emptyServersCard: some View {
         #if os(iOS)
