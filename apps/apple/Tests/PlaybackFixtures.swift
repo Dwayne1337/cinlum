@@ -1595,7 +1595,16 @@ extension PlaybackFixtures {
         precondition(restoredChoice() == .automatic)
         edition.subtitleStreams = [subtitle]
         edition.subtitleStreams[0].isExternal = false
-        precondition(restoredChoice() == .automatic)
+        precondition(restoredChoice() == .plex(subtitle.id))
+        let pip = PlexHLS(url, restarting: true)!
+        let converted = pip.pictureInPictureURL(audioID: "17", subtitleID: "23")!
+        let fields = URLComponents(url: converted, resolvingAgainstBaseURL: false)!.queryItems!
+        precondition(fields.contains(URLQueryItem(name: "audioStreamID", value: "17")))
+        precondition(fields.contains(URLQueryItem(name: "subtitleStreamID", value: "23")))
+        precondition(fields.contains(URLQueryItem(name: "subtitles", value: "burn")))
+        precondition(pip.pictureInPictureURL(audioID: nil, subtitleID: "23&path=other") == nil)
+        let off = pip.pictureInPictureURL(audioID: nil, subtitleID: nil)!
+        precondition(off.absoluteString.contains("subtitleStreamID=0") && !off.absoluteString.contains("subtitles=burn"))
         edition.subtitleStreams = [subtitle]
         precondition(route.reloadURL(burning: nil) == direct && route.hasFallback)
         precondition(route.takeFallback() == url && !route.hasFallback)

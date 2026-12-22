@@ -23,6 +23,11 @@ struct VideoPlayerOverlayView: View {
     }
     #endif
 
+    #if os(iOS)
+    @Binding var minimized: Bool
+    #else
+    private var minimized: Bool { false }
+    #endif
     @State private var showControls = true
     @State private var zoomLabel: String?
     @State private var scrubbingMs: Double?
@@ -48,6 +53,21 @@ struct VideoPlayerOverlayView: View {
     }
 
     var body: some View {
+        #if os(iOS)
+        playback
+            .frame(width: minimized ? 224 : nil, height: minimized ? 126 : nil)
+            .clipShape(RoundedRectangle(cornerRadius: minimized ? 16 : 0))
+            .contentShape(Rectangle())
+            .shadow(color: .black.opacity(minimized ? 0.35 : 0), radius: 10, y: 4)
+            .padding(.trailing, minimized ? 12 : 0)
+            .padding(.bottom, minimized ? 80 : 0)
+            .background { if !minimized { Color.black.ignoresSafeArea() } }
+        #else
+        playback
+        #endif
+    }
+
+    private var playback: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
@@ -78,8 +98,7 @@ struct VideoPlayerOverlayView: View {
                 } else if player.usesMpvBackend {
                     MobileVideoSurface(layer: player.mpvBackend.layer)
                 } else {
-                    NativeVideoSurfaceView(pip: pip, automaticPiP: allowsPiP, player: player.avPlayer, fit: player.videoFit,
-                        refreshRateMatching: appState.settings.refreshRateMatching)
+                    NativeVideoSurfaceView(pip: pip, automaticPiP: allowsPiP, player: player.avPlayer, fit: player.videoFit)
                         .scaleEffect(player.videoZoom)
                         .clipped()
                 }
@@ -119,16 +138,18 @@ struct VideoPlayerOverlayView: View {
             #endif
 
             #if os(iOS)
-            PlayerTouchSurface(player: player, tap: toggleControls,
-                seek: { seekFromControls(to: player.currentTimeMs + $0) },
-                touching: { active in
-                    if active { hideTask?.cancel() } else { scheduleControlsHide() }
-                }, zoomLabel: $zoomLabel)
-                .ignoresSafeArea()
+            if !minimized {
+                PlayerTouchSurface(player: player, tap: toggleControls,
+                    seek: { seekFromControls(to: player.currentTimeMs + $0) },
+                    touching: { active in
+                        if active { hideTask?.cancel() } else { scheduleControlsHide() }
+                    }, zoomLabel: $zoomLabel)
+                    .ignoresSafeArea()
+            }
             #endif
 
             // Buffering / Error indicator
-            if let err = player.playbackError {
+            if let err = player.playbackError, !minimized {
                 VStack(spacing: 12) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 36))
@@ -160,7 +181,7 @@ struct VideoPlayerOverlayView: View {
             }
 
             // OSD Toast
-            if let toast = zoomLabel ?? player.osdToast {
+            if let toast = zoomLabel ?? player.osdToast, !minimized {
                 VStack {
                     Text(toast)
                         .monospacedDigit()
@@ -178,7 +199,7 @@ struct VideoPlayerOverlayView: View {
             }
 
             // Skip Intro / Credits pill
-            if let marker = player.activeMarker, player.playbackError == nil {
+            if let marker = player.activeMarker, player.playbackError == nil, !minimized {
                 VStack {
                     Spacer()
                     HStack {
@@ -216,7 +237,10 @@ struct VideoPlayerOverlayView: View {
             }
 
             // Controls HUD
-            if showControls && player.playbackError == nil {
+            #if os(iOS)
+            if minimized { miniControls }
+            #endif
+            if !minimized && showControls && player.playbackError == nil {
                 #if os(iOS)
                 phoneControls
                 #else
@@ -249,8 +273,8 @@ struct VideoPlayerOverlayView: View {
             }
         }
         #if os(iOS)
-        .statusBarHidden(!showControls)
-        .persistentSystemOverlays(showControls ? .automatic : .hidden)
+        .statusBarHidden(!minimized && !showControls)
+        .persistentSystemOverlays(minimized || showControls ? .automatic : .hidden)
         .cinlumPopoverOrSheet(isPresented: $showTracksPopover) { nativeTracks }
         .cinlumPopoverOrSheet(isPresented: $showSettingsPopover) { playbackSettingsPopover }
         .cinlumPopoverOrSheet(isPresented: $showChaptersPopover) { chaptersPopover }
@@ -368,7 +392,7 @@ struct VideoPlayerOverlayView: View {
             guard scenePhase == .background, !pip.presenting, player.isPlaying else { return }
             // AVKit may announce the transition just after the scene backgrounds.
             // A successful start or a return to the app cancels this pause.
-            if allowsPiP && !player.usesMpvBackend {
+            if (allowsPiP || pip.starting) && !player.usesMpvBackend {
                 do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
             }
             guard !Task.isCancelled, !pip.presenting, appState.videoID == videoID, player.isPlaying else { return }
@@ -381,6 +405,7 @@ struct VideoPlayerOverlayView: View {
         #endif
         .onDisappear {
             #if os(iOS)
+            pip.invalidate()
             // The next episode may already own the app-wide idle timer.
             if appState.activeVideoSession == nil || appState.videoID == videoID {
                 UIApplication.shared.isIdleTimerDisabled = false
@@ -426,6 +451,37 @@ struct VideoPlayerOverlayView: View {
     }
 
     #if os(iOS)
+    private var miniControls: some View {
+        ZStack(alignment: .bottom) {
+            Button {
+                minimized = false
+                showControls = true
+                scheduleControlsHide()
+            } label: {
+                Color.clear.contentShape(Rectangle())
+            }.accessibilityLabel("Expand player")
+            HStack(spacing: 0) {
+                Button(action: togglePlayback) {
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .disabled(controlsDisabled)
+                .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+                Text(player.playbackError == nil ? item.title : "Playback Error")
+                    .font(.caption.bold()).lineLimit(1).allowsHitTesting(false)
+                Spacer(minLength: 0)
+                closeButton
+            }
+            .background(LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .top, endPoint: .bottom))
+        }.buttonStyle(.plain).foregroundStyle(.white)
+    }
+
+    private var closeButton: some View {
+        Button { appState.closeVideoPlayer(video: videoID) } label: {
+            Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle())
+        }.accessibilityLabel("Close Player")
+    }
+
     private var phoneControls: some View {
         ZStack {
             LinearGradient(colors: [.black.opacity(0.8), .black.opacity(0.28), .black.opacity(0.28), .black.opacity(0.8)],
@@ -437,10 +493,13 @@ struct VideoPlayerOverlayView: View {
             }
             VStack {
                 HStack(spacing: 10) {
-                    Button { appState.closeVideoPlayer(video: videoID) } label: {
+                    Button {
+                        hideTask?.cancel()
+                        minimized = true
+                    } label: {
                         Image(systemName: "chevron.down").frame(width: 44, height: 44).contentShape(Rectangle())
                             .background(.black.opacity(0.42), in: Circle())
-                    }.accessibilityLabel("Close Player")
+                    }.accessibilityLabel("Minimize player")
                     VStack(alignment: .leading, spacing: 3) {
                         Text(item.title).font(.headline)
                         if let room = appState.watchTogetherState, room.isConnected {
@@ -467,6 +526,7 @@ struct VideoPlayerOverlayView: View {
                     }
                     .accessibilityLabel("More playback options")
                     .simultaneousGesture(TapGesture().onEnded { scheduleControlsHide() })
+                    closeButton
                 }
                 Spacer()
                 let ms = Int64(scrubbingMs ?? Double(player.currentTimeMs))
@@ -518,6 +578,15 @@ struct VideoPlayerOverlayView: View {
                     .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }.accessibilityLabel("Playback speed")
             .disabled(controlsDisabled)
+            if !player.audioOnly && AVPictureInPictureController.isPictureInPictureSupported() {
+                Spacer()
+                Button { pip.start(player) } label: {
+                    if pip.starting { ProgressView().frame(width: 44, height: 44) }
+                    else { Image(systemName: "pip.enter").frame(width: 44, height: 44).contentShape(Rectangle()) }
+                }
+                .accessibilityLabel("Picture in Picture")
+                .disabled(pip.starting || pip.presenting || player.isBuffering)
+            }
             if !player.currentChapters.isEmpty {
                 Spacer()
                 Button { showChaptersPopover = true } label: {
@@ -602,10 +671,10 @@ struct VideoPlayerOverlayView: View {
                     if player.reloadPlexSubtitles(nil) { rememberTracks() }
                 }
             } else if let group = player.avSubtitles { trackOptions(group) }
-            else { Text("No embedded subtitles in this stream").foregroundStyle(.secondary) }
+            else if player.missingPlexSubtitles.isEmpty { Text("No embedded subtitles in this stream").foregroundStyle(.secondary) }
             if !session.isOffline && item.serverType == .plex {
                 if !player.usesMpvBackend, session.hlsStreamUrl != nil {
-                    ForEach(player.subtitleStreams.filter { $0.isExternal && $0.id != player.plexSubtitleID }, id: \.id) { stream in
+                    ForEach(player.missingPlexSubtitles, id: \.id) { stream in
                         Button("Reload with " + stream.displayTitle) {
                             guard player.reloadPlexSubtitles(stream) else { return }
                             showTracksPopover = false
@@ -772,7 +841,7 @@ struct VideoPlayerOverlayView: View {
     #endif
 
     private var transportControls: some View {
-        HStack(spacing: 22) {
+        HStack(spacing: 18) {
             Button { seekFromControls(to: player.currentTimeMs - 10_000) } label: {
                 Image(systemName: "gobackward.10").font(.system(size: CinlumLayout.tv(23, 36)))
                     .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()).contentShape(Rectangle())
@@ -802,7 +871,6 @@ struct VideoPlayerOverlayView: View {
             .disabled(controlsDisabled)
             .accessibilityLabel("Forward 10 seconds")
 
-            #if !os(iOS)
             if let next = session.nextItem {
                 Button {
                     Task { await appState.advanceVideo(next, from: videoID) }
@@ -812,9 +880,10 @@ struct VideoPlayerOverlayView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!VideoAuthority(appState.watchTogetherState).permitsAdvance)
+                .accessibilityLabel("Next episode")
+                .accessibilityHint(next.title)
                 .help("Next: \(next.title)")
             }
-            #endif
         }
     }
 

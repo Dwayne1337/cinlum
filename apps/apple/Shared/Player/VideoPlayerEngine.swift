@@ -62,6 +62,7 @@ final class VideoPlayerEngine: ObservableObject {
     private var expectsVideo = false
     var automaticPiP = false
     private var canRetryWithMpv = false
+    private var inlineSession: PlaybackSessionInfo?
     private var protectedStream = false
     #endif
 
@@ -285,6 +286,51 @@ final class VideoPlayerEngine: ObservableObject {
     }
 
     #if os(iOS)
+    // Use a system-compatible item only for the lifetime of an explicit PiP
+    // request. The original MKV, tracks and reporter stay authoritative.
+    func preparePictureInPicture() -> Bool {
+        guard usesMpvBackend else { return avPlayer.currentItem != nil }
+        guard !audioOnly, var session = avSession, let preferred = avRoute.preferred else { return false }
+        let url: URL
+        if let plex = PlexHLS(preferred, restarting: true) {
+            guard let converted = plex.pictureInPictureURL(audioID: selectedAudioId, subtitleID: selectedSubtitleId)
+                else { return false }
+            url = converted
+        } else {
+            url = preferred
+        }
+        for i in session.audioStreams.indices {
+            session.audioStreams[i].isSelected = session.audioStreams[i].id == selectedAudioId
+        }
+        for i in session.subtitleStreams.indices {
+            session.subtitleStreams[i].isSelected = session.subtitleStreams[i].id == selectedSubtitleId
+        }
+        inlineSession = session
+        mpvPollTimer?.invalidate()
+        mpvBackend.stop()
+        usesMpvBackend = false
+        retryPlexStart = false
+        startAVItem(url, session: session)
+        return true
+    }
+
+    func finishPictureInPicture() {
+        guard let session = inlineSession else { return }
+        inlineSession = nil
+        guard endState == .active, let settings = currentSettings else { return }
+        clearAVObservers()
+        avPlayer.pause()
+        avPlayer.replaceCurrentItem(with: nil)
+        pendingSeekMs = nil
+        avSession = session
+        selectedAudioId = session.audioStreams.first(where: { $0.isSelected })?.id
+        selectedSubtitleId = session.subtitleStreams.first(where: { $0.isSelected })?.id
+        playbackError = nil
+        opened = false
+        isBuffering = true
+        if !startMobileMpv(session, settings: settings) { beginPlayback(restarting: true) }
+    }
+
     private func startMobileMpv(_ session: PlaybackSessionInfo, settings: AppSettings) -> Bool {
         let sound = AVAudioSession.sharedInstance()
         try? sound.setCategory(.playback, mode: self.audioOnly ? .default : .moviePlayback)
@@ -319,10 +365,17 @@ final class VideoPlayerEngine: ObservableObject {
         avSession?.subtitleStreams = streams
     }
 
+    var missingPlexSubtitles: [MediaStream] {
+        subtitleStreams.filter { stream in
+            stream.kind == .subtitle && stream.id != plexSubtitleID &&
+                (plexSubtitleID != nil || !avSubtitleIDs.contains(stream.id))
+        }
+    }
+
     @discardableResult
     func reloadPlexSubtitles(_ stream: MediaStream?) -> Bool {
         guard !usesMpvBackend, let session = avSession else { return false }
-        if let stream, !subtitleStreams.contains(where: { $0.id == stream.id && $0.isExternal && $0.kind == .subtitle }) {
+        if let stream, !subtitleStreams.contains(where: { $0.id == stream.id && $0.kind == .subtitle }) {
             return false
         }
         guard let url = avRoute.reloadURL(burning: stream?.id) else {
@@ -390,6 +443,9 @@ final class VideoPlayerEngine: ObservableObject {
         }
         item.appliesPerFrameHDRDisplayMetadata = currentSettings?.hdrEnabled ?? true
         #if os(iOS)
+        // Keep a live conversion responsive during the PiP handoff even if
+        // a long read-ahead buffer was selected for direct playback.
+        if inlineSession != nil { item.preferredForwardBufferDuration = 3 }
         if audioOnly && !session.isOffline { item.preferredPeakBitRate = currentSettings?.audioQuality.preferredBitRate ?? 0 }
         #endif
         avPlayer.replaceCurrentItem(with: item)
@@ -410,8 +466,11 @@ final class VideoPlayerEngine: ObservableObject {
                     self.roomStart = nil
                     // A second scrub can arrive while AVPlayer completes the first seek.
                     while let target = self.pendingSeekMs {
+                        // An HLS conversion may not have a frame at the exact
+                        // millisecond reported by the original file.
+                        let tolerance = self.usingHLS ? CMTime(value: 500, timescale: 1000) : .zero
                         await self.avPlayer.seek(to: CMTime(value: target, timescale: 1000),
-                                                 toleranceBefore: .zero, toleranceAfter: .zero)
+                                                 toleranceBefore: tolerance, toleranceAfter: tolerance)
                         guard self.avPlayer.currentItem === item else { return }
                         if self.pendingSeekMs == target { self.pendingSeekMs = nil }
                     }
@@ -437,7 +496,16 @@ final class VideoPlayerEngine: ObservableObject {
                     }
                     switch self.avTransport {
                     case .waiting: return
-                    case .play(let rate): self.avPlayer.rate = rate
+                    case .play(let rate):
+                        #if os(iOS)
+                        if self.inlineSession != nil {
+                            self.avPlayer.playImmediately(atRate: rate)
+                        } else {
+                            self.avPlayer.rate = rate
+                        }
+                        #else
+                        self.avPlayer.rate = rate
+                        #endif
                     case .pause:
                         // An already paused fallback emits no time-control transition.
                         self.confirmActivity(.paused)
@@ -464,6 +532,10 @@ final class VideoPlayerEngine: ObservableObject {
     private func failAVItem(_ item: AVPlayerItem) {
         guard avPlayer.currentItem === item else { return }
         #if os(iOS)
+        if inlineSession != nil {
+            finishPictureInPicture()
+            return
+        }
         // Try the original file once if the system decoder or conversion fails.
         if canRetryWithMpv, plexSubtitleID == nil, let session = avSession, let settings = currentSettings {
             canRetryWithMpv = false
@@ -1111,6 +1183,9 @@ final class VideoPlayerEngine: ObservableObject {
         clearAVObservers()
         pendingSeekMs = nil
         avSession = nil
+        #if os(iOS)
+        inlineSession = nil
+        #endif
         sessionAudioID = nil
         subtitleChoice = .automatic
         roomStart = nil
@@ -1191,68 +1266,140 @@ struct NativeVideoSurfaceView: NSViewRepresentable {
 #else
 #if os(iOS)
 @MainActor
-final class PictureInPictureState: NSObject, ObservableObject, @MainActor AVPlayerViewControllerDelegate {
+final class PictureInPictureState: NSObject, ObservableObject, @MainActor AVPictureInPictureControllerDelegate {
     @Published private(set) var presenting = false
+    @Published private(set) var starting = false
+    private var controller: AVPictureInPictureController?
+    private weak var engine: VideoPlayerEngine?
+    private var request: Task<Void, Never>?
 
-    func playerViewControllerWillStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
+    func attach(_ layer: AVPlayerLayer, automatic: Bool) {
+        guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
+        if controller?.playerLayer !== layer {
+            controller?.delegate = nil
+            controller = AVPictureInPictureController(playerLayer: layer)
+            controller?.delegate = self
+        }
+        controller?.canStartPictureInPictureAutomaticallyFromInline = automatic
+    }
+
+    func start(_ engine: VideoPlayerEngine) {
+        guard !starting, !presenting else { return }
+        guard AVPictureInPictureController.isPictureInPictureSupported(),
+              engine.preparePictureInPicture() else {
+            engine.showToast("Picture in Picture is unavailable. Use the mini player instead.")
+            return
+        }
+        self.engine = engine
+        starting = true
+        request = Task { [weak self, weak engine] in
+            for _ in 0..<150 {
+                guard let self, let engine, !Task.isCancelled else { return }
+                if engine.usesMpvBackend || engine.playbackError != nil { break }
+                if let controller = self.controller, !engine.isBuffering, controller.isPictureInPicturePossible {
+                    controller.startPictureInPicture()
+                    // Readiness can change while handing off to the system.
+                    // Recover the inline stream even if no callback arrives.
+                    do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                    if self.starting && !controller.isPictureInPictureActive {
+                        self.finish(failed: true)
+                    }
+                    return
+                }
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            }
+            self?.finish(failed: true)
+        }
+    }
+
+    func invalidate() {
+        request?.cancel()
+        starting = false
+        presenting = false
+        controller?.delegate = nil
+        controller?.stopPictureInPicture()
+        controller = nil
+        engine = nil
+    }
+
+    private func finish(failed: Bool) {
+        request?.cancel()
+        starting = false
+        presenting = false
+        engine?.finishPictureInPicture()
+        if failed { engine?.showToast("Picture in Picture unavailable. Playback continues here.") }
+        engine = nil
+    }
+
+    func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
         presenting = true
     }
 
-    func playerViewController(_ playerViewController: AVPlayerViewController,
-                              failedToStartPictureInPictureWithError error: Error) {
-        presenting = false
+    func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        request?.cancel()
+        starting = false
+        presenting = true
     }
 
-    func playerViewControllerDidStopPictureInPicture(_ playerViewController: AVPlayerViewController) {
-        presenting = false
+    func pictureInPictureController(_ controller: AVPictureInPictureController,
+                                    failedToStartPictureInPictureWithError error: Error) {
+        finish(failed: true)
     }
 
-    func playerViewController(_ playerViewController: AVPlayerViewController,
-                              restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
-        // The inline player stays mounted while the app is in the background.
-        completionHandler(playerViewController.viewIfLoaded?.window != nil)
+    func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
+        finish(failed: false)
+    }
+
+    func pictureInPictureController(_ controller: AVPictureInPictureController,
+                                    restoreUserInterfaceForPictureInPictureStopWithCompletionHandler handler: @escaping (Bool) -> Void) {
+        handler(controller.playerLayer.superlayer != nil)
     }
 }
-#endif
 
-struct NativeVideoSurfaceView: UIViewControllerRepresentable {
-    #if os(iOS)
+struct NativeVideoSurfaceView: UIViewRepresentable {
     let pip: PictureInPictureState
     let automaticPiP: Bool
-    #endif
+    let player: AVPlayer
+    let fit: VideoFit
+
+    final class Surface: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+    }
+
+    func makeUIView(context: Context) -> Surface { Surface() }
+
+    func updateUIView(_ view: Surface, context: Context) {
+        guard let layer = view.layer as? AVPlayerLayer else { return }
+        if layer.player !== player { layer.player = player }
+        switch fit {
+        case .fit: layer.videoGravity = .resizeAspect
+        case .fill: layer.videoGravity = .resizeAspectFill
+        case .stretch: layer.videoGravity = .resize
+        }
+        pip.attach(layer, automatic: automaticPiP)
+    }
+}
+#else
+struct NativeVideoSurfaceView: UIViewControllerRepresentable {
     let player: AVPlayer
     let fit: VideoFit
     let refreshRateMatching: Bool
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let vc = AVPlayerViewController()
-        #if os(tvOS)
         // Set before attaching the player. AVKit clears the display request at dismissal.
         vc.appliesPreferredDisplayCriteriaAutomatically = refreshRateMatching
-        #endif
         vc.player = player
         // Cinlum owns transport, tracks and Watch Together controls.
         vc.showsPlaybackControls = false
-        #if !os(tvOS)
-        vc.allowsVideoFrameAnalysis = false
-        vc.delegate = pip
-        vc.allowsPictureInPicturePlayback = automaticPiP
-        vc.canStartPictureInPictureAutomaticallyFromInline = automaticPiP
-        #endif
         vc.view.backgroundColor = .black
         return vc
     }
 
     func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {
-        #if os(tvOS)
         if uiViewController.appliesPreferredDisplayCriteriaAutomatically != refreshRateMatching {
             uiViewController.appliesPreferredDisplayCriteriaAutomatically = refreshRateMatching
         }
-        #endif
-        #if os(iOS)
-        uiViewController.allowsPictureInPicturePlayback = automaticPiP
-        uiViewController.canStartPictureInPictureAutomaticallyFromInline = automaticPiP
-        #endif
         uiViewController.player = player
         switch fit {
         case .fit: uiViewController.videoGravity = .resizeAspect
@@ -1261,4 +1408,5 @@ struct NativeVideoSurfaceView: UIViewControllerRepresentable {
         }
     }
 }
+#endif
 #endif

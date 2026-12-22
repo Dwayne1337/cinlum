@@ -13,6 +13,7 @@ private final class PlaybackWindow: ObservableObject {
 }
 
 struct iOSRootView: View {
+    @State private var minimized = false
     @StateObject private var window = PlaybackWindow()
     @EnvironmentObject private var appState: AppState
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -44,16 +45,17 @@ struct iOSRootView: View {
             }
         }
         .id(appState.homeRevision)
-        .fullScreenCover(isPresented: Binding(
-            get: { appState.playbackScenes.owns(window.id) && appState.activeVideoSession != nil },
-            set: { if !$0 && appState.playbackScenes.owns(window.id) { appState.closeVideoPlayer() } }
-        )) {
+        .accessibilityHidden(appState.playbackScenes.owns(window.id) && appState.activeVideoSession != nil && !minimized)
+        // Resizing one player keeps the decoder and progress reporter alive
+        // while the viewer browses other tabs or rotates the device.
+        .overlay(alignment: .bottomTrailing) {
             if appState.playbackScenes.owns(window.id), let item = appState.activeVideoItem, let session = appState.activeVideoSession, let reporter = appState.videoReporter {
-                VideoPlayerOverlayView(item: item, session: session, detail: appState.activeVideoDetail, reporter: reporter, videoID: appState.videoID)
+                VideoPlayerOverlayView(item: item, session: session, detail: appState.activeVideoDetail, reporter: reporter, videoID: appState.videoID, minimized: $minimized)
                     .id(appState.videoID)
-                    .preferredColorScheme(.dark)
+                    .environment(\.colorScheme, .dark)
             }
         }
+        .onChange(of: appState.videoID) { _, _ in minimized = false }
         .preferredColorScheme(CinlumTheme.colorScheme(for: appState.settings.themeMode))
         .modifier(ServerSetupPresentation(isPresented: $appState.showAddServerSheet))
         .sheet(item: Binding(

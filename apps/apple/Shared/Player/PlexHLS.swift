@@ -28,8 +28,7 @@ struct PlexHLS {
         self.decision = decision
     }
 
-    // External Plex sidecars are absent from AVPlayer's native legible
-    // group. Request them in the video when explicitly reloading via HLS.
+    // A Plex conversion may omit embedded tracks as well as sidecars.
     func burningSubtitle(_ streamID: String) -> URL? {
         guard !streamID.isEmpty, var parts = URLComponents(url: playlist, resolvingAgainstBaseURL: false),
               var fields = parts.percentEncodedQueryItems else { return nil }
@@ -37,6 +36,24 @@ struct PlexHLS {
         guard let id = UInt64(streamID) else { return nil }
         fields.append(URLQueryItem(name: "subtitleStreamID", value: String(id)))
         fields.append(URLQueryItem(name: "subtitles", value: "burn"))
+        parts.percentEncodedQueryItems = fields
+        return parts.url
+    }
+
+    func pictureInPictureURL(audioID: String?, subtitleID: String?) -> URL? {
+        guard var parts = URLComponents(url: playlist, resolvingAgainstBaseURL: false),
+              var fields = parts.percentEncodedQueryItems else { return nil }
+        fields.removeAll { ["audioStreamID", "subtitleStreamID", "subtitles"].contains($0.name) }
+        if let audioID, let audio = UInt64(audioID) {
+            fields.append(URLQueryItem(name: "audioStreamID", value: String(audio)))
+        }
+        if let subtitleID {
+            guard let subtitle = UInt64(subtitleID) else { return nil }
+            fields.append(URLQueryItem(name: "subtitleStreamID", value: String(subtitle)))
+            fields.append(URLQueryItem(name: "subtitles", value: "burn"))
+        } else {
+            fields.append(URLQueryItem(name: "subtitleStreamID", value: "0"))
+        }
         parts.percentEncodedQueryItems = fields
         return parts.url
     }
@@ -124,7 +141,7 @@ enum AVSubtitleChoice: Equatable {
         guard let saved = pref.subtitleStreamId else { return .off }
         guard let id = pref.plexSubtitleID else { return .native(saved) }
         guard !session.isOffline,
-              session.subtitleStreams.contains(where: { $0.isExternal && $0.kind == .subtitle && $0.id == id }),
+              session.subtitleStreams.contains(where: { $0.kind == .subtitle && $0.id == id }),
               route.reloadURL(burning: id) != nil else { return .automatic }
         return .plex(id)
     }
