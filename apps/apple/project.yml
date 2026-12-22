@@ -154,7 +154,7 @@ targets:
     type: bundle.ui-testing
     platform: iOS
     deploymentTarget: "17.0"
-    sources: [iOSUITests, iOS/MobileVideoSurface.swift, iOS/PhoneZoom.swift]
+    sources: [iOSUITests, iOS/MobileVideoSurface.swift, iOS/PhoneZoom.swift, iOS/MiniPlayerLayout.swift]
     dependencies:
       - target: Cinlum-iOS
     settings:

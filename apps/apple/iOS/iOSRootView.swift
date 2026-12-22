@@ -14,21 +14,28 @@ private final class PlaybackWindow: ObservableObject {
 
 struct iOSRootView: View {
     @State private var minimized = false
-    @State private var tabsCondensed = false
-    @State private var bottomBarHeight: CGFloat = 0
+    @State private var musicBarHeight: CGFloat = 0
+    @State private var tabViewBottom: CGFloat = 0
+    @State private var tabAccessoryFrame: CGRect?
+    @State private var spaceBesideTab: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
-    private var compactTabs: Bool { tabsCondensed && !voiceOver }
+    @Environment(\.verticalSizeClass) private var heightClass
     private var split: Bool { UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular }
 
-    private var thumbnailSize: CGSize {
-        heightClass == .compact ? CGSize(width: 176, height: 99) : CGSize(width: 224, height: 126)
+    private var miniPlayer: MiniPlayerLayout {
+        let compact = heightClass == .compact
+        if split { return MiniPlayerLayout(compactHeight: compact, barHeight: musicBarHeight) }
+        let barHeight = tabViewBottom - (tabAccessoryFrame?.minY ?? tabViewBottom)
+        let canShare = minimized && !voiceOver && !reduceMotion && tabAccessoryFrame?.height == 0
+        return MiniPlayerLayout(compactHeight: compact, barHeight: barHeight,
+                                spaceBesideTab: canShare ? spaceBesideTab : 0)
     }
 
     private var videoClearance: CGFloat? {
         guard minimized, appState.activeVideoSession != nil,
               appState.playbackScenes.owns(window.id) else { return nil }
-        return thumbnailSize.height + 20
+        return miniPlayer.scrollMargin
     }
 
     @StateObject private var window = PlaybackWindow()
@@ -68,8 +75,10 @@ struct iOSRootView: View {
         .overlay(alignment: .bottomTrailing) {
             if appState.playbackScenes.owns(window.id), let item = appState.activeVideoItem, let session = appState.activeVideoSession, let reporter = appState.videoReporter {
                 VideoPlayerOverlayView(item: item, session: session, detail: appState.activeVideoDetail, reporter: reporter, videoID: appState.videoID, minimized: $minimized,
-                                       thumbnailSize: thumbnailSize, thumbnailInset: bottomBarHeight + 10)
+                                       thumbnail: miniPlayer)
                     .id(appState.videoID)
+                    .animation(minimized && !reduceMotion ? .smooth(duration: miniPlayer.besideTab ? 0.24 : 0.15) : nil,
+                               value: miniPlayer.besideTab)
                     .environment(\.colorScheme, .dark)
             }
         }
@@ -126,109 +135,78 @@ struct iOSRootView: View {
             }
     }
 
-    // Give each stack a real bottom boundary, including pushed Forms and Lists
-    // that otherwise scroll underneath a TabView safe-area overlay.
-    private var iPhoneTabView: some View {
-        VStack(spacing: 0) {
+    @ViewBuilder private var iPhoneTabView: some View {
+        if #available(iOS 26, *) {
             phonePages
-                .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { value in
-                    let delta = value.translation
-                    guard abs(delta.height) > 32, abs(delta.height) > abs(delta.width) * 1.5 else { return }
-                    tabsCondensed = delta.height < 0
-                })
-            phoneBar
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomBarHeight = $0 }
+                .tabBarMinimizeBehavior(voiceOver || reduceMotion ? .never : .onScrollDown)
+        } else {
+            phonePages
         }
-        .onChange(of: appState.selection) { tabsCondensed = false }
-        .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: compactTabs)
     }
 
     private var phonePages: some View {
         TabView(selection: selectedTab) {
-            NavigationStack {
-                HomeView().browseHeader("Home") {}
-            }
-            .contentMargins(.bottom, videoClearance, for: .scrollContent)
-            .toolbar(.hidden, for: .tabBar)
-            .tag(SidebarDestination.home)
-
-            NavigationStack(path: libraryPath) {
-                libraryIndex
-            }
-            .contentMargins(.bottom, videoClearance, for: .scrollContent)
-            .toolbar(.hidden, for: .tabBar)
-            .tag(SidebarDestination.libraries)
-
-            NavigationStack {
-                WatchlistView().browseHeader("Watchlist") {}
-            }
-            .contentMargins(.bottom, videoClearance, for: .scrollContent)
-            .toolbar(.hidden, for: .tabBar)
-            .tag(SidebarDestination.watchlist)
-
-            NavigationStack {
-                SearchView()
-                    .browseHeader("Search") {}
-            }
-            .contentMargins(.bottom, videoClearance, for: .scrollContent)
-            .toolbar(.hidden, for: .tabBar)
-            .tag(SidebarDestination.search)
-
-            NavigationStack {
-                SettingsView().browseHeader("Settings") {}
-            }
-            .contentMargins(.bottom, videoClearance, for: .scrollContent)
-            .toolbar(.hidden, for: .tabBar)
-            .tag(SidebarDestination.settings)
-        }
-    }
-
-    private var phoneBar: some View {
-        VStack(spacing: 6) {
-            MusicMiniPlayerView(music: appState.musicPlayer)
-            HStack(spacing: 0) {
-                tab(.home, "Home", "house")
-                tab(.libraries, "Library", "rectangle.stack")
-                tab(.watchlist, "Watchlist", "bookmark")
-                tab(.search, "Search", "magnifyingglass")
-                tab(.settings, "Settings", "gearshape")
-            }
-            .padding(4)
-            .frame(maxWidth: compactTabs ? 272 : (heightClass == .compact ? 480 : 400))
-            .modifier(PhoneTabGlass())
-            .padding(.horizontal, 12)
-            .padding(.bottom, 6)
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    @Environment(\.verticalSizeClass) private var heightClass
-
-    private func tab(_ destination: SidebarDestination, _ name: String, _ symbol: String) -> some View {
-        let active = selectedTab.wrappedValue == destination
-        let landscape = heightClass == .compact
-        let accent = CinlumTheme.accent(from: appState.settings.accentHex)
-        return Button {
-            tabsCondensed = false
-            selectedTab.wrappedValue = destination
-        } label: {
-            let layout = landscape ? AnyLayout(HStackLayout(spacing: 7)) : AnyLayout(VStackLayout(spacing: 3))
-            layout {
-                Image(systemName: symbol).font(.system(size: 18, weight: .medium)).accessibilityHidden(true)
-                if !compactTabs {
-                    Text(name).cinlumText(.metadata).lineLimit(1).minimumScaleFactor(0.75)
-                        .transition(.opacity)
+            phoneTab(.home, "Home", "house") {
+                NavigationStack {
+                    HomeView().browseHeader("Home") {}
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: (landscape || compactTabs) ? 44 : 52)
-            .background(active ? accent.opacity(0.14) : Color.clear, in: Capsule())
-            .contentShape(Rectangle())
+            phoneTab(.libraries, "Library", "rectangle.stack") {
+                NavigationStack(path: libraryPath) {
+                    libraryIndex
+                }
+            }
+            phoneTab(.watchlist, "Watchlist", "bookmark") {
+                NavigationStack {
+                    WatchlistView().browseHeader("Watchlist") {}
+                }
+            }
+            phoneTab(.search, "Search", "magnifyingglass") {
+                NavigationStack {
+                    SearchView().browseHeader("Search") {}
+                }
+            }
+            phoneTab(.settings, "Settings", "gearshape") {
+                NavigationStack {
+                    SettingsView().browseHeader("Settings") {}
+                }
+            }
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(active ? accent : Color.primary.opacity(0.72))
-        .accessibilityLabel(name)
-        .accessibilityIdentifier("tab." + name)
-        .accessibilityAddTraits(active ? .isSelected : [])
+        // The tab content and scene overlay live in separate hosting views.
+        // Compare their bottom edges in the same window as the bar collapses.
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: {
+            tabViewBottom = $0
+        }
+    }
+
+    // Keep the video in the scene overlay so switching tabs preserves playback.
+    // Lists and forms need a scroll margin to clear the floating player.
+    private func phoneTab<Page: View>(
+        _ destination: SidebarDestination, _ name: LocalizedStringKey, _ symbol: String,
+        @ViewBuilder page: () -> Page
+    ) -> some View {
+        page()
+            .contentMargins(.bottom, videoClearance, for: .scrollContent)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if selectedTab.wrappedValue == destination {
+                    // The stack keeps a measurable edge even without a track.
+                    VStack(spacing: 0) {
+                        MusicMiniPlayerView(music: appState.musicPlayer)
+                    }
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                        tabAccessoryFrame = $0
+                    }
+                    .background {
+                        if #available(iOS 26, *), minimized, !voiceOver, !reduceMotion {
+                            TabBarSpaceReader(space: $spaceBesideTab)
+                                .allowsHitTesting(false)
+                                .onDisappear { spaceBesideTab = 0 }
+                        }
+                    }
+                }
+            }
+            .tabItem { Label(name, systemImage: symbol) }
+            .tag(destination)
     }
 
     private var sidebarTitle: some View {
@@ -313,24 +291,59 @@ struct iOSRootView: View {
                 .contentMargins(.bottom, videoClearance, for: .scrollContent)
             }
             MusicMiniPlayerView(music: appState.musicPlayer)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomBarHeight = $0 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { musicBarHeight = $0 }
         }
     }
 }
 
-private struct PhoneTabGlass: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+// A minimized tab bar keeps its full frame and safe area. Measure the room
+// beside the visible controls so taps and scrolling both move the player.
+@available(iOS 26, *)
+private struct TabBarSpaceReader: UIViewRepresentable {
+    @Binding var space: CGFloat
 
-    @ViewBuilder func body(content: Content) -> some View {
-        if reduceTransparency {
-            content.background(CinlumTheme.sidebar, in: Capsule())
-                .overlay(Capsule().strokeBorder(.primary.opacity(0.15)))
-        } else if #available(iOS 26, *) {
-            content.glassEffect(.regular, in: Capsule())
-        } else {
-            content.background(.regularMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(.primary.opacity(0.1)))
-                .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+    func makeUIView(context: Context) -> Reader {
+        let reader = Reader()
+        reader.report = { space = $0 }
+        return reader
+    }
+
+    func updateUIView(_ reader: Reader, context: Context) {}
+
+    final class Reader: UIView {
+        var report: ((CGFloat) -> Void)?
+        private weak var bar: UITabBar?
+        private var previous: CGFloat?
+        // A passive link only observes updates UIKit is already producing.
+        private lazy var updates = UIUpdateLink(view: self) { [weak self] _, _ in self?.measure() }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            bar = nil
+            previous = nil
+            updates.isEnabled = window != nil
+        }
+
+        private func measure() {
+            if bar == nil {
+                var responder = next
+                while let current = responder, bar == nil {
+                    bar = (current as? UIViewController)?.tabBarController?.tabBar
+                    responder = current.next
+                }
+            }
+            guard let bar else { return }
+            let controls = bar.subviews.reduce(CGRect.null) { area, view in
+                view.isHidden || view.frame.isEmpty ? area : area.union(view.frame)
+            }
+            let free = MiniPlayerLayout.trailingSpace(
+                beside: bar.isHidden ? .null : controls, in: bar.safeAreaLayoutGuide.layoutFrame,
+                rightToLeft: bar.effectiveUserInterfaceLayoutDirection == .rightToLeft
+            )
+            if previous != free {
+                previous = free
+                report?(free)
+            }
         }
     }
 }
