@@ -411,22 +411,41 @@ private extension View {
     }
 }
 
+// The phone's fixed header covers the native spinner once the pull settles.
+struct HomeRefreshPreference: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
 private struct BrowseHeader<Actions: View>: ViewModifier {
     @EnvironmentObject private var appState: AppState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var refreshing = false
     let title: String
     let buttons: Actions
 
     func body(content: Content) -> some View {
         content.toolbar(.hidden, for: .navigationBar)
+            .onPreferenceChange(HomeRefreshPreference.self) { refreshing = $0 }
             .safeAreaInset(edge: .top, spacing: 0) {
                 HStack(spacing: 12) {
                     Text(title).cinlumText(.page)
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("heading." + title)
+                    if refreshing {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(CinlumTheme.accent(from: appState.settings.accentHex))
+                            .accessibilityLabel("Refreshing Home")
+                            .transition(.opacity)
+                    }
                     Spacer()
                     buttons.buttonStyle(.plain).foregroundStyle(.tint).font(.title2)
                 }
                 .frame(minHeight: 48)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: refreshing)
                 .padding(.leading, CinlumLayout.inset)
                 .padding(.trailing, 10)
                 .background(CinlumTheme.background(for: appState.settings.themeMode))

@@ -27,6 +27,15 @@ private struct MediaFeedView: View {
     private var visibleHubs: [Hub] { isHome ? appState.visibleHomeHubs : appState.discoveryHubs }
     #if os(iOS)
     @Environment(\.verticalSizeClass) private var heightClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var refreshingHome = false
+
+    @MainActor private func refreshFeed() async {
+        guard !appState.isLoadingDiscover else { return }
+        refreshingHome = isHome && !visibleHubs.isEmpty
+        defer { refreshingHome = false }
+        await appState.refreshAll()
+    }
     #else
     private var showsFeatured: Bool { !isHome || appState.homeFeaturedVisible }
     private var heroItem: MediaItem? { isHome ? appState.homeFeaturedItem : appState.discoveryFeaturedItem }
@@ -164,6 +173,13 @@ private struct MediaFeedView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.bottom, appState.servers.isEmpty ? 0 : 40)
+            #if os(iOS)
+            // Only animate the pull gesture's effects, never incoming rows or background syncs.
+            .animation(reduceMotion ? nil : (refreshingHome ? .easeOut(duration: 0.16) : .smooth(duration: 0.32))) { feed in
+                feed.offset(y: refreshingHome && !reduceMotion ? 5 : 0)
+                    .opacity(refreshingHome && !reduceMotion ? 0.92 : 1)
+            }
+            #endif
             .blendedScrollbars()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -171,7 +187,8 @@ private struct MediaFeedView: View {
         #if os(iOS)
         .modifier(WelcomeAlignment(empty: appState.servers.isEmpty))
         .navigationTitle(page.title)
-        .refreshable { await appState.refreshAll() }
+        .refreshable { await refreshFeed() }
+        .preference(key: HomeRefreshPreference.self, value: refreshingHome)
         #elseif os(macOS)
         .ignoresSafeArea(edges: .top)
         #endif
