@@ -3,6 +3,16 @@ import XCTest
 final class PhoneZoomTests: XCTestCase {
     private let zoom = PhoneZoom(viewport: CGSize(width: 840, height: 400), videoAspect: 1.5)
 
+    func testTabletFillTracksViewportAcrossRotation() {
+        for size in [CGSize(width: 1210, height: 834), CGSize(width: 834, height: 1210)] {
+            let tablet = PhoneZoom(viewport: size, videoAspect: 16.0 / 9)
+            XCTAssertEqual(tablet.fill, 16.0 * size.height / (9 * size.width), accuracy: 0.0001)
+            XCTAssertEqual(tablet.target(tablet.fill * 0.96, current: 1, finishing: false), tablet.fill)
+            XCTAssertEqual(tablet.target(tablet.fill * 0.90, current: 1, finishing: true), tablet.fill)
+            XCTAssertEqual(tablet.target(1.02, current: tablet.fill, finishing: true), 1)
+        }
+    }
+
     func testPinchCatchesAndHoldsFillWithoutTrappingFreeZoom() {
         let fill = zoom.fill
         XCTAssertEqual(fill, 1.4, accuracy: 0.0001)

@@ -14,6 +14,23 @@ private final class PlaybackWindow: ObservableObject {
 
 struct iOSRootView: View {
     @State private var minimized = false
+    @State private var tabsCondensed = false
+    @State private var bottomBarHeight: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    private var compactTabs: Bool { tabsCondensed && !voiceOver }
+    private var split: Bool { UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular }
+
+    private var thumbnailSize: CGSize {
+        heightClass == .compact ? CGSize(width: 176, height: 99) : CGSize(width: 224, height: 126)
+    }
+
+    private var videoClearance: CGFloat? {
+        guard minimized, appState.activeVideoSession != nil,
+              appState.playbackScenes.owns(window.id) else { return nil }
+        return thumbnailSize.height + 20
+    }
+
     @StateObject private var window = PlaybackWindow()
     @EnvironmentObject private var appState: AppState
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -37,7 +54,7 @@ struct iOSRootView: View {
         Group {
             // Landscape phones can report regular width. Keep the same navigation
             // hierarchy and selection through rotation.
-            if UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular {
+            if split {
                 iPadSplitView
             } else {
                 iPhoneTabView
@@ -50,7 +67,8 @@ struct iOSRootView: View {
         // while the viewer browses other tabs or rotates the device.
         .overlay(alignment: .bottomTrailing) {
             if appState.playbackScenes.owns(window.id), let item = appState.activeVideoItem, let session = appState.activeVideoSession, let reporter = appState.videoReporter {
-                VideoPlayerOverlayView(item: item, session: session, detail: appState.activeVideoDetail, reporter: reporter, videoID: appState.videoID, minimized: $minimized)
+                VideoPlayerOverlayView(item: item, session: session, detail: appState.activeVideoDetail, reporter: reporter, videoID: appState.videoID, minimized: $minimized,
+                                       thumbnailSize: thumbnailSize, thumbnailInset: bottomBarHeight + 10)
                     .id(appState.videoID)
                     .environment(\.colorScheme, .dark)
             }
@@ -108,23 +126,43 @@ struct iOSRootView: View {
             }
     }
 
+    // Give each stack a real bottom boundary, including pushed Forms and Lists
+    // that otherwise scroll underneath a TabView safe-area overlay.
     private var iPhoneTabView: some View {
+        VStack(spacing: 0) {
+            phonePages
+                .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { value in
+                    let delta = value.translation
+                    guard abs(delta.height) > 32, abs(delta.height) > abs(delta.width) * 1.5 else { return }
+                    tabsCondensed = delta.height < 0
+                })
+            phoneBar
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomBarHeight = $0 }
+        }
+        .onChange(of: appState.selection) { tabsCondensed = false }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: compactTabs)
+    }
+
+    private var phonePages: some View {
         TabView(selection: selectedTab) {
             NavigationStack {
                 HomeView().browseHeader("Home") {}
             }
+            .contentMargins(.bottom, videoClearance, for: .scrollContent)
             .toolbar(.hidden, for: .tabBar)
             .tag(SidebarDestination.home)
 
             NavigationStack(path: libraryPath) {
                 libraryIndex
             }
+            .contentMargins(.bottom, videoClearance, for: .scrollContent)
             .toolbar(.hidden, for: .tabBar)
             .tag(SidebarDestination.libraries)
 
             NavigationStack {
                 WatchlistView().browseHeader("Watchlist") {}
             }
+            .contentMargins(.bottom, videoClearance, for: .scrollContent)
             .toolbar(.hidden, for: .tabBar)
             .tag(SidebarDestination.watchlist)
 
@@ -132,33 +170,36 @@ struct iOSRootView: View {
                 SearchView()
                     .browseHeader("Search") {}
             }
+            .contentMargins(.bottom, videoClearance, for: .scrollContent)
             .toolbar(.hidden, for: .tabBar)
             .tag(SidebarDestination.search)
 
             NavigationStack {
                 SettingsView().browseHeader("Settings") {}
             }
+            .contentMargins(.bottom, videoClearance, for: .scrollContent)
             .toolbar(.hidden, for: .tabBar)
             .tag(SidebarDestination.settings)
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 6) {
-                MusicMiniPlayerView(music: appState.musicPlayer)
-                HStack(spacing: 0) {
-                    tab(.home, "Home", "house")
-                    tab(.libraries, "Library", "rectangle.stack")
-                    tab(.watchlist, "Watchlist", "bookmark")
-                    tab(.search, "Search", "magnifyingglass")
-                    tab(.settings, "Settings", "gearshape")
-                }
-                .padding(4)
-                .frame(maxWidth: heightClass == .compact ? 480 : 400)
-                .modifier(PhoneTabGlass())
-                .padding(.horizontal, 12)
-                .padding(.bottom, 6)
+    }
+
+    private var phoneBar: some View {
+        VStack(spacing: 6) {
+            MusicMiniPlayerView(music: appState.musicPlayer)
+            HStack(spacing: 0) {
+                tab(.home, "Home", "house")
+                tab(.libraries, "Library", "rectangle.stack")
+                tab(.watchlist, "Watchlist", "bookmark")
+                tab(.search, "Search", "magnifyingglass")
+                tab(.settings, "Settings", "gearshape")
             }
-            .frame(maxWidth: .infinity)
+            .padding(4)
+            .frame(maxWidth: compactTabs ? 272 : (heightClass == .compact ? 480 : 400))
+            .modifier(PhoneTabGlass())
+            .padding(.horizontal, 12)
+            .padding(.bottom, 6)
         }
+        .frame(maxWidth: .infinity)
     }
 
     @Environment(\.verticalSizeClass) private var heightClass
@@ -168,14 +209,18 @@ struct iOSRootView: View {
         let landscape = heightClass == .compact
         let accent = CinlumTheme.accent(from: appState.settings.accentHex)
         return Button {
+            tabsCondensed = false
             selectedTab.wrappedValue = destination
         } label: {
             let layout = landscape ? AnyLayout(HStackLayout(spacing: 7)) : AnyLayout(VStackLayout(spacing: 3))
             layout {
                 Image(systemName: symbol).font(.system(size: 18, weight: .medium)).accessibilityHidden(true)
-                Text(name).cinlumText(.metadata).lineLimit(1).minimumScaleFactor(0.75)
+                if !compactTabs {
+                    Text(name).cinlumText(.metadata).lineLimit(1).minimumScaleFactor(0.75)
+                        .transition(.opacity)
+                }
             }
-            .frame(maxWidth: .infinity, minHeight: landscape ? 44 : 52)
+            .frame(maxWidth: .infinity, minHeight: (landscape || compactTabs) ? 44 : 52)
             .background(active ? accent.opacity(0.14) : Color.clear, in: Capsule())
             .contentShape(Rectangle())
         }
@@ -193,27 +238,46 @@ struct iOSRootView: View {
     private var iPadSplitView: some View {
         VStack(spacing: 0) {
             NavigationSplitView {
-                List(selection: $appState.selection) {
-                    Section {
-                        ForEach(appState.orderedShortcuts(SidebarShortcut.main).filter { appState.sidebarVisible($0.id) }) { shortcut in
-                            Label(shortcut.title, systemImage: shortcut.icon).tag(shortcut.destination)
-                        }
-                    }
-                    if !appState.libraries.isEmpty {
-                        Section("Libraries") {
-                            ForEach(appState.visibleLibraries, id: \.scopedID) { lib in
-                                LibraryLabel(library: lib)
-                                    .tag(SidebarDestination.library("\(lib.serverId)::\(lib.id)"))
+                VStack(spacing: 0) {
+                    List(selection: $appState.selection) {
+                        Section {
+                            ForEach(appState.orderedShortcuts(SidebarShortcut.main).filter { appState.sidebarVisible($0.id) }) { shortcut in
+                                Label(shortcut.title, systemImage: shortcut.icon).tag(shortcut.destination)
                             }
                         }
-                    }
-                    Section("More") {
-                        ForEach(appState.orderedShortcuts(SidebarShortcut.more).filter { appState.sidebarVisible($0.id) }) { shortcut in
-                            Label(shortcut.title, systemImage: shortcut.icon).tag(shortcut.destination)
+                        if !appState.libraries.isEmpty {
+                            Section("Libraries") {
+                                ForEach(appState.visibleLibraries, id: \.scopedID) { lib in
+                                    LibraryLabel(library: lib)
+                                        .tag(SidebarDestination.library("\(lib.serverId)::\(lib.id)"))
+                                }
+                            }
                         }
-                        Label("Settings", systemImage: "gearshape").tag(SidebarDestination.settings)
+                        Section("More") {
+                            ForEach(appState.orderedShortcuts(SidebarShortcut.more).filter { appState.sidebarVisible($0.id) }) { shortcut in
+                                Label(shortcut.title, systemImage: shortcut.icon).tag(shortcut.destination)
+                            }
+                            Label("Settings", systemImage: "gearshape").tag(SidebarDestination.settings)
+                        }
                     }
+                    .contentMargins(.top, 0, for: .scrollContent)
+                    .scrollContentBackground(.hidden)
+                    Divider()
+                    Button { appState.showProfileSwitcher = true } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "person.crop.circle.fill").font(.title2)
+                            Text(appState.activeProfile?.name ?? "Default")
+                                .font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.secondary)
+                        }
+                        .frame(minHeight: 48)
+                        .padding(.horizontal, 18)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
+                .navigationSplitViewColumnWidth(min: 238, ideal: 268, max: 312)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     if #available(iOS 26, *) {
@@ -222,19 +286,6 @@ struct iOSRootView: View {
                     } else {
                         ToolbarItem(placement: .topBarLeading) { sidebarTitle }
                     }
-                }
-                .contentMargins(.top, 0, for: .scrollContent)
-                .scrollContentBackground(.hidden)
-                .safeAreaInset(edge: .bottom) {
-                    Button { appState.showProfileSwitcher = true } label: {
-                        Label(appState.activeProfile?.name ?? "Default", systemImage: "person.crop.circle")
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding()
-                    }
-                    .foregroundStyle(.primary)
-                    .background(CinlumTheme.sidebar)
-                    .overlay(alignment: .top) { Divider() }
                 }
                 .background(CinlumTheme.sidebar.ignoresSafeArea())
             } detail: {
@@ -259,8 +310,10 @@ struct iOSRootView: View {
                     case .settings: SettingsView()
                     }
                 }
+                .contentMargins(.bottom, videoClearance, for: .scrollContent)
             }
             MusicMiniPlayerView(music: appState.musicPlayer)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomBarHeight = $0 }
         }
     }
 }

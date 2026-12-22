@@ -29,11 +29,22 @@ final class VideoPlayerEngine: ObservableObject {
     @Published var volume: Double = 1.0
     @Published var isMuted = false
     @Published var playbackSpeed: Double = 1.0
+    // Keep the user's framing intact while the decoder switches to a thumbnail.
+    private var fittingThumbnail = false
+    #if os(iOS)
+    func setThumbnail(_ active: Bool) {
+        fittingThumbnail = active
+        guard usesMpvBackend else { return }
+        mpvBackend.fit(active ? .fit : videoFit)
+        mpvBackend.setDouble("video-zoom", active ? 0 : log2(videoZoom))
+    }
+    #endif
+
     @Published var videoZoom: Double = 1.0
     @Published var videoFit: VideoFit = .fit {
         didSet {
             #if os(iOS)
-            if usesMpvBackend { mpvBackend.fit(videoFit) }
+            if usesMpvBackend { mpvBackend.fit(fittingThumbnail ? .fit : videoFit) }
             #endif
         }
     }
@@ -342,7 +353,7 @@ final class VideoPlayerEngine: ObservableObject {
             mpvStall = MpvStallMonitor()
             backendName = "libmpv"
             if !self.audioOnly {
-                mpvBackend.fit(videoFit)
+                mpvBackend.fit(fittingThumbnail ? .fit : videoFit)
                 setZoom(videoZoom, notify: false)
             }
             startMpvPolling()
@@ -1020,7 +1031,7 @@ final class VideoPlayerEngine: ObservableObject {
         #if os(macOS) || os(iOS)
         if usesMpvBackend {
             // mpv video-zoom uses log2 scale (0 = 100%, 1 = 200%, -1 = 50%)
-            mpvBackend.setDouble("video-zoom", log2(videoZoom))
+            mpvBackend.setDouble("video-zoom", fittingThumbnail ? 0 : log2(videoZoom))
         }
         #endif
         if notify { showToast("Zoom \(Int((videoZoom * 100).rounded()))%") }

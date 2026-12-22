@@ -25,6 +25,8 @@ struct VideoPlayerOverlayView: View {
 
     #if os(iOS)
     @Binding var minimized: Bool
+    let thumbnailSize: CGSize
+    let thumbnailInset: CGFloat
     #else
     private var minimized: Bool { false }
     #endif
@@ -55,12 +57,12 @@ struct VideoPlayerOverlayView: View {
     var body: some View {
         #if os(iOS)
         playback
-            .frame(width: minimized ? 224 : nil, height: minimized ? 126 : nil)
+            .frame(width: minimized ? thumbnailSize.width : nil, height: minimized ? thumbnailSize.height : nil)
             .clipShape(RoundedRectangle(cornerRadius: minimized ? 16 : 0))
             .contentShape(Rectangle())
             .shadow(color: .black.opacity(minimized ? 0.35 : 0), radius: 10, y: 4)
             .padding(.trailing, minimized ? 12 : 0)
-            .padding(.bottom, minimized ? 80 : 0)
+            .padding(.bottom, minimized ? thumbnailInset : 0)
             .background { if !minimized { Color.black.ignoresSafeArea() } }
         #else
         playback
@@ -72,7 +74,7 @@ struct VideoPlayerOverlayView: View {
             Color.black.ignoresSafeArea()
 
             // Ambient lighting glow when enabled
-            if appState.settings.ambientLighting {
+            if !minimized && appState.settings.ambientLighting {
                 RadialGradient(
                     colors: [CinlumTheme.accent(from: appState.settings.accentHex).opacity(0.28), .clear],
                     center: .center,
@@ -98,8 +100,8 @@ struct VideoPlayerOverlayView: View {
                 } else if player.usesMpvBackend {
                     MobileVideoSurface(layer: player.mpvBackend.layer)
                 } else {
-                    NativeVideoSurfaceView(pip: pip, automaticPiP: allowsPiP, player: player.avPlayer, fit: player.videoFit)
-                        .scaleEffect(player.videoZoom)
+                    NativeVideoSurfaceView(pip: pip, automaticPiP: allowsPiP, player: player.avPlayer, fit: minimized ? .fit : player.videoFit)
+                        .scaleEffect(minimized ? 1 : player.videoZoom)
                         .clipped()
                 }
                 #else
@@ -273,6 +275,7 @@ struct VideoPlayerOverlayView: View {
             }
         }
         #if os(iOS)
+        .onChange(of: minimized, initial: true) { _, value in player.setThumbnail(value) }
         .statusBarHidden(!minimized && !showControls)
         .persistentSystemOverlays(minimized || showControls ? .automatic : .hidden)
         .cinlumPopoverOrSheet(isPresented: $showTracksPopover) { nativeTracks }
