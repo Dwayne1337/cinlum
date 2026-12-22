@@ -1231,7 +1231,7 @@ fn render_episode_row(
         .when(ep.is_watched || !runtime.is_empty(), |el| {
             el.child(
                 div()
-                    .w(px(136.0))
+                    .min_w(px(124.0))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -1240,16 +1240,16 @@ fn render_episode_row(
                     .when(ep.is_watched, |col| {
                         col.child(badge_pill("WATCHED", rgba(0x22C55E26), p.success))
                     })
-                    .child(
-                        div()
-                            .w(px(52.0))
-                            .flex_none()
-                            .text_right()
-                            .whitespace_nowrap()
-                            .text_size(px(12.0))
-                            .text_color(p.text_subtle)
-                            .child(SharedString::from(runtime)),
-                    ),
+                    .when(!runtime.is_empty(), |col| {
+                        col.child(
+                            div()
+                                .flex_none()
+                                .whitespace_nowrap()
+                                .text_size(px(12.0))
+                                .text_color(p.text_subtle)
+                                .child(SharedString::from(runtime)),
+                        )
+                    }),
             )
         })
         .into_any_element()
