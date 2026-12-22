@@ -273,6 +273,10 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                         if (current != null) {
                             IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                         }
+                        if (current == null && model.tab == Tab.HOME && state.servers.isNotEmpty()) {
+                            Image(painterResource(R.drawable.cinlum_mark), null, Modifier.size(32.dp))
+                            Spacer(Modifier.width(10.dp))
+                        }
                         Text(current?.title ?: model.tab.title, Modifier.weight(1f),
                             style = MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -466,6 +470,9 @@ private fun Catalog(state: LibraryState, settings: AppSettings?, tab: Tab, refre
             } else if (!refreshing && state.libraries.isEmpty()) item { Caption("No libraries available.") }
             if (tab == Tab.LIBRARIES) libraryShortcuts(settings, open)
         } else {
+            if ("featured" !in settings?.hiddenHomeSections.orEmpty()) {
+                item(key = "home.featured") { HomeSpotlight(state.hubs, open) }
+            }
             items(state.hubs, key = { it.id }) { hub ->
                 val library = state.libraries.find { "recent_library:" + it.serverId + ":" + it.id == hub.hubKey }
                 Shelf(library?.title ?: hub.title, hub.items, open,

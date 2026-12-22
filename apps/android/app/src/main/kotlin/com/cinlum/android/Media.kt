@@ -71,9 +71,14 @@ private fun Poster(media: MediaItem, open: (Page) -> Unit, modifier: Modifier = 
         })
             .clip(cardShape).background(MaterialTheme.colorScheme.surfaceContainer)) {
             AsyncImage(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            val remaining = (media.leafCount ?: 0) - (media.viewedLeafCount ?: 0)
             if (actions.model.watched(media)) {
                 Icon(Icons.Outlined.CheckCircle, "Watched", Modifier.align(Alignment.TopEnd).padding(6.dp)
                     .background(Color.Black.copy(alpha = 0.8f), cardShape).padding(2.dp).size(18.dp), tint = Gold)
+            } else if (media.mediaType == MediaType.SHOW && remaining > 0) {
+                Text(remaining.toString(), Modifier.align(Alignment.TopEnd).padding(5.dp)
+                    .background(Gold, CircleShape).padding(horizontal = 6.dp, vertical = 2.dp),
+                    color = Color.Black, style = MaterialTheme.typography.labelSmall)
             } else if (media.durationMs > 0 && media.viewOffsetMs > 0) {
                 LinearProgressIndicator(
                     progress = { (media.viewOffsetMs.toFloat() / media.durationMs).coerceIn(0f, 1f) },
@@ -82,7 +87,7 @@ private fun Poster(media: MediaItem, open: (Page) -> Unit, modifier: Modifier = 
                 )
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(5.dp))
         Text(media.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         val info = if (media.mediaType == MediaType.EPISODE) {
             listOfNotNull(media.grandparentTitle, media.parentIndexNumber?.let { "S$it" },
@@ -102,8 +107,8 @@ fun Shelf(title: String, media: List<MediaItem>, open: (Page) -> Unit, subtitle:
             Section(title)
             if (subtitle != null) Caption(subtitle)
         }
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            items(media) { Poster(it, open, Modifier.width(if (landscape) 268.dp else 154.dp), landscape) }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(media) { Poster(it, open, Modifier.width(if (landscape) 208.dp else 124.dp), landscape) }
         }
     }
 }
@@ -151,9 +156,10 @@ private fun LibraryGrid(engine: CinlumEngine, page: Page.Library, open: (Page) -
             error = e.userMessage()
         }
     }
-    LazyVerticalGrid(GridCells.Adaptive(108.dp), state = grid,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+    val minPoster = if (androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f) 144.dp else 96.dp
+    LazyVerticalGrid(GridCells.Adaptive(minPoster), state = grid,
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         contentPadding = PaddingValues(bottom = 24.dp + LocalVideoInset.current)) {
         item(span = { GridItemSpan(maxLineSpan) }) { LibraryFilters(engine, page, open) }
         items(media) { row ->
@@ -564,16 +570,39 @@ private fun LibraryFilters(engine: CinlumEngine, page: Page.Library, open: (Page
     Column {
         val run = rememberAction()
         Caption(listOfNotNull(page.section.serverName, page.totalCount?.let { "$it titles" }).joinToString(" · "))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item { FilterChip(expanded, { expanded = !expanded }, { Text("Filters") }) }
-            item { FilterChip(q.unwatchedOnly, { apply(q.copy(unwatchedOnly = !q.unwatchedOnly)) }, { Text("Unwatched") }) }
+        val filters = listOfNotNull(q.genre, q.year, q.letter).size
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            item {
+                FilterChip(q.unwatchedOnly, { apply(q.copy(unwatchedOnly = !q.unwatchedOnly)) },
+                    { Text("Unwatched") }, shape = CircleShape)
+            }
+            item {
+                FilterChip(expanded || filters > 0, { expanded = !expanded },
+                    { Text(if (filters > 0) "Filters ($filters)" else "Filters") }, shape = CircleShape)
+            }
+            item {
+                var sorting by remember { mutableStateOf(false) }
+                Box {
+                    AssistChip({ sorting = true }, { Text("Sort " + if (q.sortDescending) "↓" else "↑") }, shape = CircleShape)
+                    DropdownMenu(sorting, { sorting = false }) {
+                        for (sort in listOf("title", "year", "rating", "added", "duration")) {
+                            val direction = if (sort != q.sortBy) "" else if (q.sortDescending) " ↓" else " ↑"
+                            DropdownMenuItem(text = { Text(sort.replaceFirstChar { it.uppercase() } + direction) },
+                                onClick = {
+                                    sorting = false
+                                    apply(q.copy(sortBy = sort, sortDescending = if (q.sortBy == sort) !q.sortDescending else sort != "title"))
+                                })
+                        }
+                    }
+                }
+            }
+            item { AssistChip({ open(Page.CollectionList(page.section)) }, { Text("Collections") }, shape = CircleShape) }
             if (page.section.serverType != ServerType.PLEX) item {
                 FilterChip(q.favoritesOnly, { apply(q.copy(favoritesOnly = !q.favoritesOnly)) }, { Text("Favorites") })
             }
             if (page.folder == null) item {
                 FilterChip(q.folderMode, { apply(q.copy(folderMode = !q.folderMode)) }, { Text("Folders") })
             }
-            item { TextButton({ open(Page.CollectionList(page.section)) }) { Text("Collections") } }
             item {
                 TextButton({ run {
                     val queue = nativeCall {
@@ -585,23 +614,16 @@ private fun LibraryFilters(engine: CinlumEngine, page: Page.Library, open: (Page
             }
         }
         if (expanded) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("title", "year", "rating", "added", "duration").forEach { sort ->
-                    FilterChip(q.sortBy == sort, {
-                        apply(q.copy(sortBy = sort, sortDescending = if (q.sortBy == sort) !q.sortDescending else sort != "title"))
-                    }, { Text(sort.replaceFirstChar { it.uppercase() } + if (q.sortBy != sort) "" else if (q.sortDescending) " ↓" else " ↑") })
+            LazyRow {
+                items(listOf("All") + ('A'..'Z').map { it.toString() }) { letter ->
+                    val key = letter.takeUnless { it == "All" }
+                    FilterChip(q.letter == key, { apply(q.copy(letter = key)) }, { Text(letter) }, Modifier.padding(end = 4.dp))
                 }
             }
             Field("Genre", genre) { genre = it }
             Field("Year", year) { year = it }
             TextButton({ apply(q.copy(genre = genre.trim().ifEmpty { null }, year = year.toIntOrNull())) },
                 enabled = year.isEmpty() || year.toIntOrNull() != null) { Text("Apply filters") }
-        }
-        LazyRow {
-            items(listOf("All") + ('A'..'Z').map { it.toString() }) { letter ->
-                val key = letter.takeUnless { it == "All" }
-                FilterChip(q.letter == key, { apply(q.copy(letter = key)) }, { Text(letter) }, Modifier.padding(end = 4.dp))
-            }
         }
     }
 }

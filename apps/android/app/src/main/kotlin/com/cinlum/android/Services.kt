@@ -196,6 +196,15 @@ fun CustomizeHome(model: LibraryModel, state: LibraryState) {
             }
         }
         item { Section("Home shelves") }
+        if (state.servers.isNotEmpty()) item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox("featured" !in settings.hiddenHomeSections, { visible ->
+                    model.updateSettings { copy(hiddenHomeSections = if (visible) hiddenHomeSections - "featured"
+                        else hiddenHomeSections + "featured") }
+                })
+                Text("Featured Banner")
+            }
+        }
         if (shelves.isEmpty()) item { Caption("Available shelves appear after connecting a server.") }
         items(shelves.size) { i ->
             val shelf = shelves[i]

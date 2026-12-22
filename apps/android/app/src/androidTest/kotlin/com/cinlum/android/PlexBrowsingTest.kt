@@ -86,15 +86,33 @@ class PlexBrowsingTest {
         waitFor("S6 E10")
         val list = compose.onAllNodes(hasScrollToIndexAction()).onFirst()
         list.performScrollToNode(hasTestTag("detail.seasons"))
+        // Anchor the chips above the changing episode list, including while it loads.
+        list.performScrollToIndex(2)
         compose.onNodeWithText("Season 6").performScrollTo().assertIsSelected()
         compose.onNodeWithText("Specials").performScrollTo().performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Specials").assertIsSelected()
-        list.performScrollToNode(hasText("No episodes in this season."))
+        waitFor("No episodes in this season.")
         compose.onNodeWithText("Season 6").performClick()
-        waitFor("S6 E10")
+        waitFor("E10 · A new case")
         list.performScrollToNode(hasText("E10 · A new case"))
         compose.onNodeWithText("E10 · A new case").assertIsDisplayed()
+    }
+
+    @Test fun featuredPagesOpenDetailsAndRespectHiddenShelves() = withLibrary { model, _ ->
+        compose.runOnUiThread { model.reload() }
+        compose.waitUntil(20_000) { compose.onAllNodesWithTag("home.featured").fetchSemanticsNodes().isNotEmpty() }
+        val state = compose.runOnIdle { requireNotNull(model.library) }
+        val settings = compose.runOnIdle { requireNotNull(model.settings) }
+        val rows = state.visibleCatalog(settings).hubs
+        assertEquals(listOf("1", "10"), spotlightItems(rows + rows).map { it.id })
+        val hidden = settings.copy(hiddenHomeSections = rows.map { it.id })
+        assertTrue(spotlightItems(state.visibleCatalog(hidden).hubs).isEmpty())
+        compose.onNodeWithTag("home.featured").performTouchInput { swipeLeft() }
+        waitFor("32 min left")
+        compose.onNodeWithText("32 min left").assertIsDisplayed()
+        compose.onNodeWithTag("home.details").performClick()
+        waitFor("S6 – E10 ›")
     }
 
     @Test fun automaticPagingBeyond120AndUnwatchedReset() = withLibrary { model, id ->
@@ -129,9 +147,9 @@ private class PlexFixture(private val id: String) : AutoCloseable {
         "year":2006,"rating":8.2,"art":"/library/metadata/1/art/5",
         "Image":[{"type":"backgroundSquare","url":"/library/metadata/1/squareArt/5"}]}"""
     private val season = """{"ratingKey":"6","type":"season","title":"Season 6","parentRatingKey":"1","index":6,"leafCount":2}"""
-    private fun episode(n: Int, title: String) = """{"ratingKey":"$n","type":"episode","title":"$title",
+    private fun episode(n: Int, title: String, offset: Int = 0) = """{"ratingKey":"$n","type":"episode","title":"$title",
         "grandparentRatingKey":"1","grandparentTitle":"Dexter","parentRatingKey":"6","parentTitle":"Season 6",
-        "parentIndex":6,"index":$n,"summary":"One. Two! Three.","duration":2940000}"""
+        "parentIndex":6,"index":$n,"summary":"One. Two! Three.","duration":2940000,"viewOffset":$offset}"""
     private val first = episode(10, "A new case")
     private val next = episode(11, "The next case")
 
@@ -140,6 +158,9 @@ private class PlexFixture(private val id: String) : AutoCloseable {
         var total = 0
         val items = when (uri.path) {
             "/identity" -> return """{"MediaContainer":{"machineIdentifier":"$id"}}"""
+            "/library/sections" -> return """{"MediaContainer":{"Directory":[{"key":"1","type":"show","title":"Series"}]}}"""
+            "/hubs" -> return """{"MediaContainer":{"Hub":[]}}"""
+            "/library/sections/1/recentlyAdded" -> listOf(show, episode(10, "A new case", 1020000))
             "/library/metadata/1" -> listOf(show)
             // Plex counts the navigation directory in size, but not in childCount.
             "/library/metadata/1/children" -> return """{"MediaContainer":{"size":3,
