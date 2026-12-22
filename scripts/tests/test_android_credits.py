@@ -38,6 +38,17 @@ class AndroidCreditStorageTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    @mock.patch.object(CREDITS.subprocess, "check_call")
+    def test_lock_refresh_includes_compile_classpaths(self, run):
+        CREDITS.resolve(self.root / "inventory.json", write_locks=True)
+        args = run.call_args.args[0]
+        self.assertIn(":app:dependencies", args)
+        self.assertIn("--write-locks", args)
+        CREDITS.resolve(self.root / "inventory.json")
+        args = run.call_args.args[0]
+        self.assertNotIn(":app:dependencies", args)
+        self.assertNotIn("--write-locks", args)
+
     def archive(self, filename, entries):
         path = self.root / filename
         with zipfile.ZipFile(path, "w") as archive:
