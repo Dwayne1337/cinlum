@@ -39,6 +39,14 @@ extension SearchResults {
 }
 
 extension ExploreResult {
+    var suggestionRows: [CatalogRow] {
+        rows.filter { $0.id != "plex-watchlist" && !$0.items.isEmpty }
+    }
+
+    var suggestionsFailed: Bool {
+        failedRowIds.contains { $0 != "plex-watchlist" }
+    }
+
     // Successful empty feeds omit their row. A failed lookup has unknown membership.
     func isSavedOnPlex(_ key: String) -> Bool? {
         guard !failedRowIds.contains("plex-watchlist") else { return nil }
@@ -348,7 +356,7 @@ func uniqueSearchSuggestions(from items: some Sequence<MediaItem>) -> [MediaItem
     var result = [MediaItem]()
     for item in items where seen.insert(item.scopedID).inserted {
         result.append(item)
-        if result.count == 16 { break }
+        if result.count == 24 { break }
     }
     return result
 }

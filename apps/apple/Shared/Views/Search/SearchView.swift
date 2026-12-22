@@ -16,9 +16,64 @@ struct SearchView: View {
         _query = State(initialValue: initialQuery)
     }
 
-    private var suggestions: [MediaItem] {
-        let hubs = appState.visibleHomeHubs + appState.discoveryHubs
-        return uniqueSearchSuggestions(from: hubs.lazy.flatMap(\.items))
+    private var suggestions: some View {
+        let hubs = appState.discoveryHubs.filter { !$0.items.isEmpty }
+        let fallback = hubs.isEmpty ? uniqueSearchSuggestions(from: appState.visibleHomeHubs.lazy.flatMap(\.items)) : []
+        let catalogs = appState.exploreResult?.suggestionRows ?? []
+        let failed = appState.exploreResult?.suggestionsFailed ?? appState.exploreFailed
+        let loading = appState.isLoadingExplore || appState.isLoadingDiscover
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 22) {
+                HStack {
+                    Text("Suggested for you").cinlumText(.section)
+                    Spacer()
+                    Button {
+                        Task { await refreshSuggestions() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise").frame(minWidth: 44, minHeight: 44)
+                    }
+                    .accessibilityLabel("Refresh suggestions")
+                    .disabled(loading)
+                }
+                .padding(.horizontal, CinlumLayout.inset)
+                ForEach(hubs, id: \.id) { hub in
+                    sectionRow(hub.title, items: hub.items, style: .poster)
+                }
+                if !fallback.isEmpty {
+                    sectionRow("From your libraries", items: fallback, style: .poster)
+                }
+                ForEach(catalogs, id: \.id) { row in
+                    CatalogMatches(title: row.title, items: row.items)
+                }
+                if loading {
+                    ProgressView("Loading suggestions…").frame(maxWidth: .infinity)
+                }
+                if failed || !appState.serverErrors.isEmpty {
+                    Text("Some suggestions could not be loaded. Try Refresh.")
+                        .foregroundStyle(.secondary).padding(.horizontal, CinlumLayout.inset)
+                } else if !loading && hubs.isEmpty && fallback.isEmpty && catalogs.isEmpty {
+                    if appState.servers.isEmpty {
+                        Button("Connect a media server") { appState.showAddServerSheet = true }
+                            .padding(.horizontal, CinlumLayout.inset)
+                    } else {
+                        Text("No suggestions available.").foregroundStyle(.secondary)
+                            .padding(.horizontal, CinlumLayout.inset)
+                    }
+                }
+            }
+            .padding(.bottom, 40)
+        }
+        .task(id: appState.seerrNeedsSave ? nil : appState.seerrRevision) {
+            guard appState.exploreResult == nil, !appState.seerrNeedsSave else { return }
+            await appState.refreshExplore()
+        }
+        .refreshable { await refreshSuggestions() }
+    }
+
+    private func refreshSuggestions() async {
+        async let home: Void = appState.refreshAll()
+        if !appState.seerrNeedsSave { await appState.refreshExplore() }
+        await home
     }
 
     var body: some View {
@@ -68,13 +123,8 @@ struct SearchView: View {
                     }
                     .padding(.bottom, 40)
                 }
-            } else if !suggestions.isEmpty {
-                ScrollView {
-                    sectionRow("Suggested for you", items: suggestions, style: .poster)
-                }
             } else {
-                ContentUnavailableView("Cross-Server Search", systemImage: "magnifyingglass", description: Text("Search every connected Plex, Jellyfin, and Emby server at once."))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                suggestions
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

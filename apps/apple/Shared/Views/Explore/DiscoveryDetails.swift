@@ -104,7 +104,7 @@ private struct LibraryMatches: View {
     }
 }
 
-private struct CatalogMatches: View {
+struct CatalogMatches: View {
     let title: String
     let items: [CatalogItem]
 

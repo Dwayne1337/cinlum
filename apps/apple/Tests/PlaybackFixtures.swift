@@ -544,10 +544,13 @@ enum PlaybackFixtures {
         var feed = ExploreResult(rows: [], configured: true, failedRowIds: [])
         precondition(feed.isSavedOnPlex("42") == false)
         feed.failedRowIds = ["plex-watchlist"]
-        precondition(feed.isSavedOnPlex("42") == nil)
+        precondition(feed.isSavedOnPlex("42") == nil && !feed.suggestionsFailed)
         feed.failedRowIds = ["plex-trending"]
         feed.rows = [CatalogRow(id: "plex-watchlist", title: "Saved", source: .plexDiscover, items: [catalog])]
         precondition(feed.isSavedOnPlex("42") == true && feed.isSavedOnPlex("7") == false)
+        precondition(feed.suggestionRows.isEmpty && feed.suggestionsFailed)
+        feed.rows.append(CatalogRow(id: "trending", title: "Trending", source: .seerr, items: [catalog]))
+        precondition(feed.suggestionRows.map(\.id) == ["trending"])
         let card = CatalogCard(item: catalog)
         catalog.mediaType = .show
         precondition(CatalogCard(item: catalog).id != card.id && catalog.id == card.item.id)
@@ -1399,12 +1402,12 @@ extension PlaybackFixtures {
         copy.serverId += "-other"
         let duplicates = [[movie, movie], [movie, copy]].lazy.flatMap { $0 }
         precondition(uniqueSearchSuggestions(from: duplicates) == [movie, copy])
-        let many = (0..<21).map { index in
+        let many = (0..<30).map { index in
             var item = movie
             item.id = String(index)
             return item
         }
-        precondition(uniqueSearchSuggestions(from: many) == Array(many.prefix(16)))
+        precondition(uniqueSearchSuggestions(from: many) == Array(many.prefix(24)))
         var other = movie
         other.serverId = "B"
         var watched = movie
