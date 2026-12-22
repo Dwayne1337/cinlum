@@ -61,7 +61,10 @@ class FeatureFlowsTest {
             "Watchlist" to "Sign in to see your watchlist", "Catalogs & requests" to "Connect Plex",
             "Playlists" to "Nothing here yet.", "Watch Together" to "Create room",
             "Services" to "Enable remote")) {
-            compose.onNode(hasText(title) and hasClickAction()).performScrollTo().performClick()
+            // More is a lazy list. Off-screen entries do not have a node yet.
+            val destination = hasText(title) and hasClickAction()
+            compose.onNode(hasScrollToIndexAction()).performScrollToNode(destination)
+            compose.onNode(destination).assertIsDisplayed().performClick()
             waitFor(message)
             if (title == "Live TV") {
                 click("Favorites")
