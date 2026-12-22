@@ -163,6 +163,55 @@ fn page_title(title: impl Into<SharedString>, p: Palette) -> gpui::Div {
         .child(title.into())
 }
 
+#[cfg(target_os = "windows")]
+#[allow(non_snake_case)]
+pub fn WindowsTitlebar(window: &gpui::Window, p: Palette) -> impl IntoElement
+{
+    use gpui::WindowControlArea::{Close, Drag, Max, Min};
+
+    let maximize = if window.is_maximized() { "\u{e923}" } else { "\u{e922}" };
+    // GPUI routes these hit regions to Win32, including double-click and Snap Layouts.
+    div()
+        .w_full()
+        .h(px(32.0))
+        .flex_none()
+        .flex()
+        .bg(rgb(0x000000))
+        .text_color(rgb(0xffffff))
+        .font_family("Segoe MDL2 Assets")
+        .text_size(px(10.0))
+        .child(
+            div()
+                .flex_1()
+                .h_full()
+                .window_control_area(Drag)
+                .child(
+                    div()
+                        .w(px(crate::theme::SIDEBAR_WIDTH))
+                        .h_full()
+                        .bg(p.sidebar)
+                        .border_r_1()
+                        .border_color(p.border),
+                ),
+        )
+        .children([
+            ("window-minimize", Min, "\u{e921}", 0x292929),
+            ("window-maximize", Max, maximize, 0x292929),
+            ("window-close", Close, "\u{e8bb}", 0xc42b1c),
+        ].into_iter().map(|(id, area, glyph, hover)| {
+            div()
+                .id(id)
+                .w(px(46.0))
+                .h_full()
+                .window_control_area(area)
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(move |style| style.bg(rgb(hover)))
+                .child(glyph)
+        }))
+}
+
 pub fn content_drag_height(window: &gpui::Window) -> f32 {
     if cfg!(target_os = "windows")
         || (cfg!(target_os = "linux")

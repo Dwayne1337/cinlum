@@ -9632,7 +9632,7 @@ impl Render for CinlumApp {
             Destination::MediaDetail { .. } | Destination::CatalogDetail { .. }
         );
 
-        div()
+        let content = div()
             .id("cinlum-root")
             .when(cx.has_global::<crate::theme::Inter>(), |root| {
                 root.font_family("Inter")
@@ -9770,7 +9770,20 @@ impl Render for CinlumApp {
                 views::media_menu::render(self, p, window, cx),
                 |el, menu| el.child(gpui::deferred(menu).with_priority(5)),
             )
-            .child(velorra::window_resize_handles(window))
+            .child(velorra::window_resize_handles(window));
+
+        #[cfg(target_os = "windows")]
+        if !window.is_fullscreen()
+        {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(views::WindowsTitlebar(window, p))
+                .child(div().flex_1().min_h(px(0.0)).w_full().child(content))
+                .into_any_element();
+        }
+        content.into_any_element()
     }
 }
 
