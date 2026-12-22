@@ -12,6 +12,20 @@ use crate::views::{
     secondary_icon_button,
 };
 
+fn banner_height(width: f32, viewport_height: f32) -> f32 {
+    (width * 9.0 / 16.0)
+        .min(viewport_height * 0.64)
+        .clamp(320.0, 560.0)
+}
+
+#[test]
+fn backdrop_is_bounded_even_in_a_wide_or_short_window() {
+    assert_eq!(banner_height(1740.0, 1100.0), 560.0);
+    assert_eq!(banner_height(1200.0, 700.0), 448.0);
+    assert_eq!(banner_height(800.0, 1000.0), 450.0);
+    assert_eq!(banner_height(520.0, 500.0), 320.0);
+}
+
 pub fn render_detail(
     this: &CinlumApp,
     p: Palette,
@@ -115,18 +129,15 @@ fn render_detail_view(
     // Measure wrapped text at its final width before the hero computes its height.
     // A percentage width with a max-width can otherwise reserve fewer lines than it paints.
     let width = (f32::from(window.viewport_size().width) - crate::theme::SIDEBAR_WIDTH).max(0.0);
-    let text_width = (width - 56.0 - 184.0 - 26.0).clamp(0.0, 740.0);
-    // A missing backdrop falls back to the poster, which already has its
-    // own portrait slot. Only let actual banner art grow the header.
-    let banner_height = backdrop
-        .as_ref()
-        .filter(|_| item.art_url.is_some())
-        .map(|image| {
-            let size = image.size(0);
-            width * size.height.0 as f32 / size.width.0.max(1) as f32
-        })
-        .unwrap_or_default()
-        .max(380.0);
+    let poster_width = (width * 0.19).clamp(128.0, 184.0);
+    let info_width = (width - 56.0 - poster_width - 26.0).clamp(0.0, 920.0);
+    // Reserve the same space before and after the image decodes. Expanding
+    // the synopsis grows the page below the fade without moving the poster.
+    let art_height = if item.art_url.is_some() {
+        banner_height(width, window.viewport_size().height.into())
+    } else {
+        200.0
+    };
 
     let mut actions = div()
         .w_full()
@@ -209,66 +220,83 @@ fn render_detail_view(
 
     let mut page = div().w_full().flex().flex_col().gap(px(24.0)).pb(px(40.0));
 
-    // Hero backdrop with cinematic gradient
+    // Keep faces in the upper part of wide crops and fade behind the text.
+    let artwork = div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .h(px(art_height))
+        .overflow_hidden()
+        .bg(p.elevated)
+        .when_some(backdrop, |art, image| {
+            let size = image.size(0);
+            let scaled = width * size.height.0 as f32 / size.width.0.max(1) as f32;
+            let crop = (scaled - art_height).max(0.0);
+            art.child(
+                img(ImageSource::Render(image))
+                    .absolute()
+                    .top(px(-crop * 0.25))
+                    .w_full()
+                    .h(px(art_height + crop))
+                    .object_fit(ObjectFit::Cover),
+            )
+        })
+        .child(div().absolute().inset_0().bg(linear_gradient(
+            90.0,
+            linear_color_stop(rgba(0x000000A8), 0.0),
+            linear_color_stop(rgba(0x0000000A), 0.85),
+        )))
+        .child(div().absolute().inset_0().bg(linear_gradient(
+            0.0,
+            linear_color_stop(rgba(0x000000FF), 0.0),
+            linear_color_stop(rgba(0x00000000), 0.68),
+        )));
+
     page = page.child(
         div()
             .relative()
             .flex_none()
             .w_full()
             .overflow_hidden()
-            .bg(p.surface)
-            .child(match backdrop {
-                Some(render_img) => img(ImageSource::Render(render_img))
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .object_fit(ObjectFit::Contain)
-                    .into_any_element(),
-                None => div().absolute().inset_0().bg(p.elevated).into_any_element(),
-            })
-            .child(div().absolute().inset_0().bg(linear_gradient(
-                90.0,
-                linear_color_stop(rgba(0x0B0D13F2), 0.0),
-                linear_color_stop(rgba(0x0B0D1370), 1.0),
-            )))
-            .child(div().absolute().inset_0().bg(linear_gradient(
-                0.0,
-                linear_color_stop(rgba(0x0B0D13FF), 0.0),
-                linear_color_stop(rgba(0x0B0D1300), 0.6),
-            )))
+            .bg(rgb(0x000000))
+            .child(artwork)
             .child(
                 div()
                     .relative()
                     .w_full()
-                    .min_h(px(banner_height))
-                    .p(px(28.0))
+                    .px(px(28.0))
                     .pt(px(top))
+                    .pb(px(20.0))
                     .flex()
                     .flex_col()
-                    .justify_between()
-                    .gap(px(20.0))
                     .child(
-                        div().flex().items_center().justify_between().child(
-                            div()
-                                .id("detail-back")
-                                .h(px(34.0))
-                                .px(px(12.0))
-                                .rounded_full()
-                                .bg(rgba(0xFFFFFF18))
-                                .hover(|s| s.bg(rgba(0xFFFFFF2A)))
-                                .border_1()
-                                .border_color(rgba(0xFFFFFF1C))
-                                .flex()
-                                .items_center()
-                                .gap(px(5.0))
-                                .text_size(px(13.0))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(rgb(0xFFFFFF))
-                                .cursor_pointer()
-                                .child(icon_svg("icons/chevron-left.svg", 15.0, rgb(0xFFFFFF)))
-                                .child("Back")
-                                .on_click(cx.listener(|app, _, _, cx| app.navigate_back(cx))),
-                        ),
+                        div()
+                            .h(px(art_height * 0.5 - top))
+                            .flex_none()
+                            .flex()
+                            .items_start()
+                            .child(
+                                div()
+                                    .id("detail-back")
+                                    .h(px(34.0))
+                                    .px(px(12.0))
+                                    .rounded_full()
+                                    .bg(rgba(0xFFFFFF18))
+                                    .hover(|s| s.bg(rgba(0xFFFFFF2A)))
+                                    .border_1()
+                                    .border_color(rgba(0xFFFFFF1C))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .text_size(px(13.0))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(rgb(0xFFFFFF))
+                                    .cursor_pointer()
+                                    .child(icon_svg("icons/chevron-left.svg", 15.0, rgb(0xFFFFFF)))
+                                    .child("Back")
+                                    .on_click(cx.listener(|app, _, _, cx| app.navigate_back(cx))),
+                            ),
                     )
                     .child(
                         div()
@@ -279,8 +307,8 @@ fn render_detail_view(
                             .items_start()
                             .child(
                                 div()
-                                    .w(px(184.0))
-                                    .h(px(276.0))
+                                    .w(px(poster_width))
+                                    .h(px(poster_width * 1.5))
                                     .flex_none()
                                     .rounded(px(13.0))
                                     .overflow_hidden()
@@ -298,7 +326,7 @@ fn render_detail_view(
                             )
                             .child(
                                 div()
-                                    .w(px(text_width))
+                                    .w(px(info_width))
                                     .flex_none()
                                     .min_w(px(0.0))
                                     .flex()
@@ -398,6 +426,7 @@ fn render_detail_view(
                                     .when_some(item.summary.as_deref(), |el, sum| {
                                         el.child(render_synopsis(
                                             sum,
+                                            info_width.min(740.0),
                                             dv.synopsis_expanded,
                                             dv.catalog_key.clone().filter(|_| !local),
                                             cx,
@@ -637,6 +666,7 @@ fn synopsis_preview(text: &str) -> Option<&str> {
 
 fn render_synopsis(
     text: &str,
+    width: f32,
     expanded: bool,
     catalog: Option<String>,
     cx: &mut Context<CinlumApp>,
@@ -647,8 +677,9 @@ fn render_synopsis(
     } else {
         preview.unwrap_or(text)
     };
+    // Let the action row use extra space without stretching the reading column.
     div()
-        .w_full()
+        .w(px(width))
         .flex_none()
         .flex()
         .flex_col()
@@ -1157,6 +1188,7 @@ fn render_episode_row(
                 .gap(px(6.0))
                 .child(
                     div()
+                        .w_full()
                         .flex()
                         .items_center()
                         .gap_2()
@@ -1174,27 +1206,50 @@ fn render_episode_row(
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(p.text)
                                 .child(SharedString::from(ep.title.clone())),
-                        )
-                        .when(ep.is_watched, |el| {
-                            el.child(badge_pill("WATCHED", rgba(0x22C55E26), p.success))
-                        }),
+                        ),
                 )
-                .when_some(ep.summary.clone(), |el, sum| {
-                    el.child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(p.text_muted)
-                            .line_clamp(2)
-                            .child(SharedString::from(sum)),
-                    )
-                }),
+                .when_some(
+                    ep.summary
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty()),
+                    |el, sum| {
+                        el.child(
+                            div()
+                                .w_full()
+                                .max_w(px(840.0))
+                                .text_size(px(12.0))
+                                .line_height(px(18.0))
+                                .text_color(p.text_muted)
+                                .text_ellipsis()
+                                .line_clamp(2)
+                                .child(SharedString::from(sum.to_owned())),
+                        )
+                    },
+                ),
         )
-        .when(!runtime.is_empty(), |el| {
+        .when(ep.is_watched || !runtime.is_empty(), |el| {
             el.child(
                 div()
-                    .text_size(px(12.0))
-                    .text_color(p.text_subtle)
-                    .child(SharedString::from(runtime)),
+                    .w(px(136.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(10.0))
+                    .when(ep.is_watched, |col| {
+                        col.child(badge_pill("WATCHED", rgba(0x22C55E26), p.success))
+                    })
+                    .child(
+                        div()
+                            .w(px(52.0))
+                            .flex_none()
+                            .text_right()
+                            .whitespace_nowrap()
+                            .text_size(px(12.0))
+                            .text_color(p.text_subtle)
+                            .child(SharedString::from(runtime)),
+                    ),
             )
         })
         .into_any_element()
