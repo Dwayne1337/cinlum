@@ -31,6 +31,14 @@ The desktop app is built in Rust with GPUI. iPhone, iPad, and Apple TV use Swift
 
 Features vary by platform. On Android, open **More** for downloads, playlists, live TV, discovery and Watch Together. Downloads support offline playback and watch history sync. Saved rules do not yet schedule downloads. DVR listings are read-only.
 
+### Finding shows and using the player
+
+- Open **Search** with the field empty to browse recommendations from your servers and connected catalogs. Select a person to see their movies and shows, or a catalog title to look for copies in your libraries.
+- Find **Watchlist** in the iPhone tab bar, the iPad sidebar, the Apple TV tabs or the Android Home and More screens. Sign in to Plex to see saved titles. The **Movies** and **Shows** filters apply to this list.
+- Open **Library** on iPhone, **Libraries** on Apple TV, the iPad sidebar or **More** on Android for **Playlists**. In a library, apply **Unwatched** and scroll to load further pages automatically.
+- On iPhone, iPad and Android, tap the video to show the controls. The down arrow keeps it playing while you browse. Use **Next episode** when another episode is available, even with autoplay off. Playback controls in a Watch Together room depend on your role.
+- Use **Picture in Picture** to watch outside the app on supported devices. Some Plex files require server conversion for system PiP. For original audio and subtitle choices while browsing, use the in-app mini player.
+
 ### Buffer Ahead and Buffer Behind
 
 Choose Automatic or a target from 30 seconds to 5 minutes in Settings → Playback or in the player (Version & quality on desktop). The target updates during playback. A paused player may wait until you resume to read more.

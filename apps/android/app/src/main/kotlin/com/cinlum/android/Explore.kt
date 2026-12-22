@@ -19,7 +19,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import coil3.compose.AsyncImage
 
 @Composable
-private fun CatalogShelf(title: String, rows: List<CatalogItem>, open: (Page) -> Unit) {
+internal fun CatalogShelf(title: String, rows: List<CatalogItem>, open: (Page) -> Unit) {
     if (rows.isEmpty()) return
     Section(title)
     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

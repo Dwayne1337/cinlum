@@ -97,6 +97,8 @@ sealed class Page(val title: String) {
             false, null, null, null, folder != null || section.kind == LibraryKind.HOME_VIDEOS, folder?.id, 0, 60))
         var media by mutableStateOf(emptyList<MediaItem>())
         var more by mutableStateOf(true)
+        var nextOffset = 0
+        val loadedIds = mutableSetOf<Pair<String, String>>()
         var totalCount by mutableStateOf<Int?>(null)
     }
     class Details(val media: MediaItem, val explicit: Boolean = false) : Page(media.title)
@@ -272,7 +274,7 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                                     Tab.HOME, Tab.LIBRARIES -> Catalog(
                                         state.visibleCatalog(model.settings), model.tab, model.refreshing, compact, open)
                                     Tab.MORE -> More(model.settings, open)
-                                    Tab.SEARCH -> Search(model.engine, state.visibleCatalog(model.settings).hubs, open)
+                                    Tab.SEARCH -> Search(model, state, open)
                                     Tab.SETTINGS -> Settings(model, state, open)
                                 }
                                 is Page.Play -> Unit

@@ -125,7 +125,7 @@ private fun LibraryGrid(engine: CinlumEngine, page: Page.Library, open: (Page) -
     }
     LaunchedEffect(nearEnd, media.size, retry) {
         if (!nearEnd || !more || error != null) return@LaunchedEffect
-        val query = page.query.copy(offset = media.size, limit = PAGE_SIZE)
+        val query = page.query.copy(offset = page.nextOffset, limit = PAGE_SIZE)
         try {
             val response = withTimeoutOrNull(20_000L) { nativeCall { engine.getLibraryPage(query) } }
             ensureActive()
@@ -134,8 +134,11 @@ private fun LibraryGrid(engine: CinlumEngine, page: Page.Library, open: (Page) -
                 return@LaunchedEffect
             }
             page.totalCount = response.totalCount ?: page.totalCount
-            page.more = response.hasMore(media.size)
-            page.media = media + response.items
+            // The server offset counts every row, including overlapping pages.
+            val fresh = response.items.filter { page.loadedIds.add(it.serverId to it.id) }
+            page.more = fresh.isNotEmpty() && response.hasMore(query.offset)
+            page.nextOffset = query.offset + response.items.size
+            page.media = media + fresh
         } catch (e: Exception) {
             ensureActive()
             error = e.userMessage()
@@ -166,9 +169,29 @@ internal fun searchMessage(hasResults: Boolean, failedServers: List<String>): St
     else -> null
 }
 
+internal fun librarySuggestions(items: Sequence<MediaItem>) =
+    items.distinctBy { it.serverId to it.id }.take(24).toList()
+
 @Composable
-fun Search(engine: CinlumEngine, hubs: List<Hub>, open: (Page) -> Unit) {
+fun Search(model: LibraryModel, state: LibraryState, open: (Page) -> Unit) {
+    val engine = model.engine
     var query by rememberSaveable { mutableStateOf("") }
+    var catalog by remember { mutableStateOf<ExploreResult?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    var refresh by remember { mutableIntStateOf(0) }
+    val browsing = query.isBlank()
+    LaunchedEffect(browsing, refresh) {
+        if (!browsing || catalog != null) return@LaunchedEffect
+        failed = false
+        try {
+            val result = nativeCall { engine.getExploreResult() }
+            ensureActive()
+            catalog = result
+        } catch (_: Exception) {
+            ensureActive()
+            failed = true
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), shape = cardShape,
             placeholder = { Text("Search all servers") }, singleLine = true,
@@ -178,10 +201,33 @@ fun Search(engine: CinlumEngine, hubs: List<Hub>, open: (Page) -> Unit) {
             })
         val term = query.trim()
         if (term.isEmpty()) {
-            val suggestions = remember(hubs) {
-                hubs.flatMap { it.items }.distinctBy { it.serverId to it.id }.take(16)
+            val discovery = state.hubs.filterNot { it.homeShelf || it.items.isEmpty() }
+            val fallback = if (discovery.isEmpty()) librarySuggestions(
+                state.visibleCatalog(model.settings).hubs.asSequence().flatMap { it.items.asSequence() }
+            ) else emptyList()
+            val rows = catalog?.rows.orEmpty().filter { it.id != "plex-watchlist" && it.items.isNotEmpty() }
+            val loading = model.refreshing || (catalog == null && !failed)
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                item {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Suggested for you", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                        TextButton({
+                            catalog = null
+                            refresh++
+                            model.reload()
+                        }, enabled = !loading) { Text("Refresh") }
+                    }
+                }
+                items(discovery) { Shelf(it.title, it.items, open) }
+                if (fallback.isNotEmpty()) item { Shelf("From your libraries", fallback, open) }
+                items(rows) { CatalogShelf(it.title, it.items, open) }
+                if (loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                if (failed || catalog?.failedRowIds.orEmpty().any { it != "plex-watchlist" } || state.unavailable.isNotEmpty()) {
+                    item { Caption("Some suggestions could not be loaded. Try Refresh.") }
+                } else if (!loading && discovery.isEmpty() && fallback.isEmpty() && rows.isEmpty()) {
+                    item { Caption(if (state.servers.isEmpty()) "Connect a server to search your libraries." else "No suggestions available.") }
+                }
             }
-            Shelf("Suggested for you", suggestions, open)
         } else key(term) {
             Load({ delay(350); engine.searchAllServers(term) }) { result ->
                 val sections = listOf("Movies" to result.movies, "Shows" to result.shows,
@@ -268,6 +314,8 @@ private fun LibraryFilters(engine: CinlumEngine, page: Page.Library, open: (Page
     fun apply(query: LibraryQuery) {
         if (query == q) return
         page.media = emptyList()
+        page.nextOffset = 0
+        page.loadedIds.clear()
         page.totalCount = null
         page.more = true
         page.query = query
