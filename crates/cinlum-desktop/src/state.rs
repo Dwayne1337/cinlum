@@ -1515,6 +1515,7 @@ impl Default for LibraryViewState {
 #[allow(dead_code)]
 #[derive(Clone, Debug, Default)]
 pub struct DetailViewState {
+    pub synopsis_expanded: bool,
     // Replaced on navigation, shared by overview, retry and child lookups.
     pub visit: std::rc::Rc<()>,
     pub album_children: HashMap<(String, String), Vec<MediaItem>>,
@@ -3046,6 +3047,7 @@ impl SeerrRequests {
 
 #[derive(Clone, Debug)]
 pub struct CatalogViewState {
+    pub synopsis_expanded: bool,
     pub lookup_complete: bool,
     pub lookup_id: Option<u64>,
     seerr_generation: Option<u64>,
@@ -3058,6 +3060,7 @@ pub struct CatalogViewState {
 impl CatalogViewState {
     pub fn new(item: CatalogItem) -> Self {
         Self {
+            synopsis_expanded: false,
             lookup_complete: false,
             lookup_id: None,
             seerr_generation: None,

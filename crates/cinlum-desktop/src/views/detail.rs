@@ -3,6 +3,7 @@ use gpui::{
     AnyElement, Context, ImageSource, ObjectFit, SharedString, div, img, linear_color_stop,
     linear_gradient, prelude::*, px, rgb, rgba,
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::app::CinlumApp;
 use crate::theme::{Palette, format_runtime_short, media_subtitle_line};
@@ -105,7 +106,12 @@ fn render_detail_view(
     let download_target = target.clone().filter(|(item, _)| dv.can_download(item));
     let target = target.filter(|(item, _)| hero_can_play(item.media_type));
     let runtime = format_runtime_short(item.duration_ms);
-    let sub = media_subtitle_line(item);
+    let parents = episode_parents(item);
+    let sub = if parents.is_empty() {
+        media_subtitle_line(item)
+    } else {
+        item.year.map(|year| year.to_string()).unwrap_or_default()
+    };
     // Measure wrapped text at its final width before the hero computes its height.
     // A percentage width with a max-width can otherwise reserve fewer lines than it paints.
     let text_width = (f32::from(window.viewport_size().width)
@@ -290,6 +296,9 @@ fn render_detail_view(
                                     .flex()
                                     .flex_col()
                                     .gap(px(10.0))
+                                    .when(!parents.is_empty(), |el| {
+                                        el.child(render_episode_parents(item, parents, cx))
+                                    })
                                     .child(
                                         div()
                                             .w_full()
@@ -378,16 +387,13 @@ fn render_detail_view(
                                                 .child(SharedString::from(item.genres.join(" • "))),
                                         )
                                     })
-                                    .when_some(item.summary.clone(), |el, sum| {
-                                        el.child(
-                                            div()
-                                                .w_full()
-                                                .flex_none()
-                                                .text_size(px(13.5))
-                                                .line_height(px(22.0))
-                                                .text_color(rgb(0xD7DCE6))
-                                                .child(SharedString::from(sum)),
-                                        )
+                                    .when_some(item.summary.as_deref(), |el, sum| {
+                                        el.child(render_synopsis(
+                                            sum,
+                                            dv.synopsis_expanded,
+                                            dv.catalog_key.clone().filter(|_| !local),
+                                            cx,
+                                        ))
                                     })
                                     .child(actions),
                             ),
@@ -612,6 +618,175 @@ fn render_detail_view(
 }
 
 pub(crate) const RELATED_ROW_PREFIX: &str = "detail-related-";
+
+fn synopsis_preview(text: &str) -> Option<&str> {
+    let mut sentences = text
+        .split_sentence_bound_indices()
+        .filter(|(_, s)| !s.trim().is_empty());
+    let (start, _) = sentences.nth(2)?;
+    Some(text[..start].trim())
+}
+
+fn render_synopsis(
+    text: &str,
+    expanded: bool,
+    catalog: Option<String>,
+    cx: &mut Context<CinlumApp>,
+) -> impl IntoElement {
+    let preview = synopsis_preview(text);
+    let visible = if expanded {
+        text
+    } else {
+        preview.unwrap_or(text)
+    };
+    div()
+        .w_full()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .items_start()
+        .text_size(px(13.5))
+        .line_height(px(22.0))
+        .text_color(rgb(0xD7DCE6))
+        .child(div().w_full().child(SharedString::from(visible.to_owned())))
+        .when(preview.is_some(), |el| {
+            el.child(
+                div()
+                    .id("detail-toggle-synopsis")
+                    .py(px(4.0))
+                    .text_color(rgb(0xF5BB39))
+                    .cursor_pointer()
+                    .hover(|style| style.underline())
+                    .child(if expanded { "Read less" } else { "Read more" })
+                    .on_activate(rgb(0xFFFFFF), cx, move |app, _, cx| {
+                        if let Some(key) = &catalog {
+                            if let Some(view) = app.catalog_views.get_mut(key) {
+                                view.synopsis_expanded = !expanded;
+                            }
+                        } else {
+                            app.detail_view.synopsis_expanded = !expanded;
+                        }
+                        cx.notify();
+                    }),
+            )
+        })
+}
+
+struct EpisodeParent<'a> {
+    control: &'static str,
+    label: String,
+    id: Option<&'a str>,
+}
+
+fn episode_parents(item: &MediaItem) -> Vec<EpisodeParent<'_>> {
+    if item.media_type != MediaType::Episode {
+        return vec![];
+    }
+    let target = |id: &str| !id.trim().is_empty() && id != item.id && !item.server_id.is_empty();
+    let series_id = item.grandparent_id.as_deref().filter(|id| target(id));
+    let season_id = item.parent_id.as_deref().filter(|id| target(id));
+    let mut parents = Vec::new();
+    if let Some(label) = item
+        .grandparent_title
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or(series_id.map(|_| "Series"))
+    {
+        parents.push(EpisodeParent {
+            control: "detail-series",
+            label: label.to_owned(),
+            id: series_id,
+        });
+    }
+    let season = item
+        .parent_index_number
+        .map(|n| format!("S{n}"))
+        .or_else(|| item.parent_title.clone().filter(|s| !s.trim().is_empty()))
+        .or_else(|| season_id.map(|_| "Season".to_owned()));
+    let episode = item.index_number.map(|n| format!("E{n}"));
+    let label = [season, episode]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" – ");
+    if !label.is_empty() {
+        parents.push(EpisodeParent {
+            control: "detail-season",
+            label,
+            id: season_id,
+        });
+    }
+    parents
+}
+
+fn render_episode_parents(
+    item: &MediaItem,
+    parents: Vec<EpisodeParent<'_>>,
+    cx: &mut Context<CinlumApp>,
+) -> impl IntoElement {
+    let mut row = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .gap_3()
+        .text_size(px(15.0))
+        .text_color(rgb(0xFFFFFF));
+    for parent in parents {
+        let label = div().child(SharedString::from(parent.label));
+        if let Some(id) = parent.id {
+            let server = item.server_id.clone();
+            let id = id.to_owned();
+            row = row.child(
+                label
+                    .id(parent.control)
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(icon_svg("icons/chevron-right.svg", 13.0, rgb(0xFFFFFF)))
+                    .cursor_pointer()
+                    .hover(|style| style.underline())
+                    .on_activate(rgb(0xFFFFFF), cx, move |app, _, cx| {
+                        app.open_detail(server.clone(), id.clone(), cx)
+                    }),
+            );
+        } else {
+            row = row.child(label);
+        }
+    }
+    row
+}
+
+#[test]
+fn episode_links_use_distinct_parents_and_never_reopen_the_episode() {
+    let mut episode: MediaItem = serde_json::from_value(serde_json::json!({
+        "id":"ep","server_id":"s","server_name":"s","server_type":"Plex","media_type":"Episode",
+        "title":"Neue Jünger","duration_ms":1000,"view_offset_ms":0,"is_watched":false,"is_favorite":false,
+        "genres":[],"badges":{"is_hdr":false,"is_dolby_vision":false,"is_atmos":false},
+        "external_ids":{},"alternate_copies":[],
+        "grandparent_title":"Dexter","grandparent_id":"show","parent_id":"season",
+        "parent_index_number":6,"index_number":10
+    }))
+    .unwrap();
+    let parents = episode_parents(&episode);
+    assert_eq!(parents.len(), 2);
+    assert_eq!(parents[0].label, "Dexter");
+    assert_eq!(parents[0].id, Some("show"));
+    assert_eq!(parents[1].label, "S6 – E10");
+    assert_eq!(parents[1].id, Some("season"));
+    episode.parent_id = Some(episode.id.clone());
+    episode.grandparent_id = None;
+    assert!(episode_parents(&episode).iter().all(|p| p.id.is_none()));
+}
+
+#[test]
+fn synopsis_keeps_the_first_two_complete_sentences() {
+    assert_eq!(synopsis_preview("Er kommt. Sie geht!   "), None);
+    assert_eq!(
+        synopsis_preview("Er kommt. Sie geht! Was nun?"),
+        Some("Er kommt. Sie geht!")
+    );
+    assert_eq!(synopsis_preview("One? Two.\nThree."), Some("One? Two."));
+}
 
 pub(crate) fn related_row_id(server: &str, item: &str) -> String {
     format!("{RELATED_ROW_PREFIX}{server:?}-{item:?}")
@@ -862,6 +1037,7 @@ pub fn render_catalog_detail(
     };
     let dv = crate::state::DetailViewState {
         catalog_key: Some(key.to_string()),
+        synopsis_expanded: view.synopsis_expanded,
         error: view.error.clone(),
         detail: Some(cinlum_core::MediaDetail {
             item,
