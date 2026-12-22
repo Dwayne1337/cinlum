@@ -128,13 +128,14 @@ fn render_detail_view(
     };
     // Measure wrapped text at its final width before the hero computes its height.
     // A percentage width with a max-width can otherwise reserve fewer lines than it paints.
-    let width = (f32::from(window.viewport_size().width) - crate::theme::SIDEBAR_WIDTH).max(0.0);
+    let viewport = super::content_bounds(window).size;
+    let width = (f32::from(viewport.width) - crate::theme::SIDEBAR_WIDTH).max(0.0);
     let poster_width = (width * 0.19).clamp(128.0, 184.0);
     let info_width = (width - 56.0 - poster_width - 26.0).clamp(0.0, 920.0);
     // Reserve the same space before and after the image decodes. Expanding
     // the synopsis grows the page below the fade without moving the poster.
     let art_height = if item.art_url.is_some() {
-        banner_height(width, window.viewport_size().height.into())
+        banner_height(width, viewport.height.into())
     } else {
         200.0
     };

@@ -14,7 +14,8 @@ pub mod watch_together;
 
 use cinlum_core::MediaItem;
 use gpui::{
-    AnyElement, Context, ImageSource, ObjectFit, SharedString, div, img, prelude::*, px, rgb, rgba,
+    AnyElement, Bounds, Context, ImageSource, ObjectFit, Pixels, SharedString, Size, div, img,
+    point, prelude::*, px, rgb, rgba, size,
 };
 pub use velorra::{
     badge_pill, danger_button, danger_icon_button, icon_only_button, icon_svg, primary_icon_button,
@@ -171,17 +172,55 @@ fn page_title(title: impl Into<SharedString>, p: Palette) -> gpui::Div {
         .child(title.into())
 }
 
+const WINDOWS_TITLEBAR_HEIGHT: f32 = 32.0;
+
+/// Bounds of cinlum-root in window coordinates. Only the Windows caption
+/// occupies its own row. The other platforms draw controls over the content.
+pub fn content_bounds(window: &gpui::Window) -> Bounds<Pixels> {
+    layout_content(
+        window.viewport_size(),
+        cfg!(target_os = "windows") && !window.is_fullscreen(),
+    )
+}
+
+fn layout_content(viewport: Size<Pixels>, has_caption: bool) -> Bounds<Pixels> {
+    let top = if has_caption {
+        px(WINDOWS_TITLEBAR_HEIGHT)
+    } else {
+        px(0.)
+    };
+    Bounds::new(
+        point(px(0.), top),
+        size(viewport.width, (viewport.height - top).max(px(0.))),
+    )
+}
+
+#[test]
+fn caption_reserves_one_row_and_fullscreen_restores_the_viewport() {
+    let viewport = size(px(1080.), px(760.));
+    let content = layout_content(viewport, true);
+    assert_eq!(content.origin, point(px(0.), px(32.)));
+    assert_eq!(content.size, size(px(1080.), px(728.)));
+    let fullscreen = layout_content(viewport, false);
+    assert_eq!(fullscreen.size, viewport);
+    assert_eq!(fullscreen.origin, point(px(0.), px(0.)));
+    let tiny = layout_content(size(px(10.), px(8.)), true);
+    assert_eq!(tiny.size.height, px(0.));
+}
+
 #[cfg(target_os = "windows")]
-#[allow(non_snake_case)]
-pub fn WindowsTitlebar(window: &gpui::Window, p: Palette) -> impl IntoElement
-{
+pub fn windows_titlebar(window: &gpui::Window, p: Palette, show_sidebar: bool) -> impl IntoElement {
     use gpui::WindowControlArea::{Close, Drag, Max, Min};
 
-    let maximize = if window.is_maximized() { "\u{e923}" } else { "\u{e922}" };
-    // GPUI routes these hit regions to Win32, including double-click and Snap Layouts.
+    let maximize = if window.is_maximized() {
+        "\u{e923}"
+    } else {
+        "\u{e922}"
+    };
+    // Let GPUI route clicks, double-clicks and dragging through Win32 hit tests.
     div()
         .w_full()
-        .h(px(32.0))
+        .h(px(WINDOWS_TITLEBAR_HEIGHT))
         .flex_none()
         .flex()
         .bg(rgb(0x000000))
@@ -193,31 +232,37 @@ pub fn WindowsTitlebar(window: &gpui::Window, p: Palette) -> impl IntoElement
                 .flex_1()
                 .h_full()
                 .window_control_area(Drag)
-                .child(
-                    div()
-                        .w(px(crate::theme::SIDEBAR_WIDTH))
-                        .h_full()
-                        .bg(p.sidebar)
-                        .border_r_1()
-                        .border_color(p.border),
-                ),
+                .when(show_sidebar, |drag| {
+                    drag.child(
+                        div()
+                            .w(px(crate::theme::SIDEBAR_WIDTH))
+                            .h_full()
+                            .bg(p.sidebar)
+                            .border_r_1()
+                            .border_color(p.border),
+                    )
+                }),
         )
-        .children([
-            ("window-minimize", Min, "\u{e921}", 0x292929),
-            ("window-maximize", Max, maximize, 0x292929),
-            ("window-close", Close, "\u{e8bb}", 0xc42b1c),
-        ].into_iter().map(|(id, area, glyph, hover)| {
-            div()
-                .id(id)
-                .w(px(46.0))
-                .h_full()
-                .window_control_area(area)
-                .flex()
-                .items_center()
-                .justify_center()
-                .hover(move |style| style.bg(rgb(hover)))
-                .child(glyph)
-        }))
+        .children(
+            [
+                ("window-minimize", Min, "\u{e921}", 0x292929),
+                ("window-maximize", Max, maximize, 0x292929),
+                ("window-close", Close, "\u{e8bb}", 0xc42b1c),
+            ]
+            .into_iter()
+            .map(|(id, area, glyph, hover)| {
+                div()
+                    .id(id)
+                    .w(px(46.0))
+                    .h_full()
+                    .window_control_area(area)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(move |style| style.bg(rgb(hover)))
+                    .child(glyph)
+            }),
+        )
 }
 
 pub fn content_drag_height(window: &gpui::Window) -> f32 {

@@ -123,7 +123,8 @@ pub fn render_video_player(
                 && (1..=30_000).contains(&remaining_ms)
                 && this.can_advance_video()
         });
-    let viewport_width: f32 = window.viewport_size().width.into();
+    let viewport = super::content_bounds(window).size;
+    let viewport_width: f32 = viewport.width.into();
     let show_labels = viewport_width >= 1440.0;
     let speed_label = format!("{}x", v.speed);
     let progress = if v.duration_ms > 0 {
@@ -218,7 +219,7 @@ pub fn render_video_player(
                                     v.zoom,
                                     v.video_aspect,
                                     viewport_width,
-                                    window.viewport_size().height.into(),
+                                    viewport.height.into(),
                                 )
                                 .into_any_element(),
                                 None => div()
@@ -253,7 +254,7 @@ pub fn render_video_player(
                         && v.fit_mode == VideoFit::Fit
                         && (v.zoom - 1.0).abs() < 0.01,
                     |el| {
-                        let height: f32 = window.viewport_size().height.into();
+                        let height: f32 = viewport.height.into();
                         let aspect = v
                             .player
                             .as_ref()

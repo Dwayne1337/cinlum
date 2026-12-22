@@ -58,6 +58,26 @@ pub struct MiniPlayerState {
     pub hovered: bool,
 }
 
+fn docked_bounds(viewport: gpui::Size<Pixels>, width: f32) -> FloatingPanelBounds {
+    FloatingPanelBounds::new(
+        viewport.width.into(),
+        viewport.height.into(),
+        width,
+        MINI_LAYOUT,
+    )
+}
+
+#[test]
+fn mini_player_keeps_its_bottom_margin_below_the_caption() {
+    let viewport = gpui::size(px(1080.), px(760.));
+    for caption in [true, false] {
+        let content = super::layout_content(viewport, caption);
+        let panel = docked_bounds(content.size, 400.);
+        let bottom = f32::from(content.origin.y) + panel.y + panel.height();
+        assert_eq!(bottom, f32::from(viewport.height) - MINI_LAYOUT.margin);
+    }
+}
+
 impl CinlumApp {
     pub fn video_toggle_mini_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.mini_player.is_some() {
@@ -68,16 +88,14 @@ impl CinlumApp {
                 return;
             }
             self.video_return_from_pip(cx);
-            let viewport = window.viewport_size();
+            let viewport = super::content_bounds(window).size;
             self.mini_player = Some(MiniPlayerState {
-                bounds: FloatingPanelBounds::new(
-                    viewport.width.into(),
-                    viewport.height.into(),
+                bounds: docked_bounds(
+                    viewport,
                     self.settings
                         .playback_defaults
                         .normalized()
                         .mini_player_width as f32,
-                    MINI_LAYOUT,
                 ),
                 gesture: None,
                 hovered: false,
@@ -113,7 +131,7 @@ impl CinlumApp {
             mini.gesture = None;
             return false;
         }
-        let viewport = window.viewport_size();
+        let viewport = super::content_bounds(window).size;
         let dx = f32::from(event.position.x - gesture.pointer.x);
         let dy = f32::from(event.position.y - gesture.pointer.y);
         mini.bounds = if let Some(corner) = gesture.corner {
@@ -143,7 +161,7 @@ pub fn render_mini_player(
     let (Some(video), Some(mini)) = (&this.active_video, &this.mini_player) else {
         return div().into_any_element();
     };
-    let viewport = window.viewport_size();
+    let viewport = super::content_bounds(window).size;
     let palette = palette_for_window(&this.settings, window);
     let bounds = mini
         .bounds

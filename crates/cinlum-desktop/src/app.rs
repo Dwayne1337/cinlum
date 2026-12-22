@@ -2298,17 +2298,17 @@ impl CinlumApp {
     }
 
     pub fn pump_video_frame(&mut self, window: &mut Window) -> bool {
+        let viewport = views::content_bounds(window).size;
         let render_size = self
             .mini_player
             .as_ref()
             .map(|mini| {
-                let viewport = window.viewport_size();
                 let bounds = mini
                     .bounds
                     .constrained(viewport.width.into(), viewport.height.into());
                 gpui::size(px(bounds.width), px(bounds.height()))
             })
-            .unwrap_or_else(|| window.viewport_size());
+            .unwrap_or(viewport);
         let Some(v) = &mut self.active_video else {
             return false;
         };
@@ -9776,13 +9776,12 @@ impl Render for CinlumApp {
             .child(velorra::window_resize_handles(window));
 
         #[cfg(target_os = "windows")]
-        if !window.is_fullscreen()
-        {
+        if !window.is_fullscreen() {
             return div()
                 .size_full()
                 .flex()
                 .flex_col()
-                .child(views::WindowsTitlebar(window, p))
+                .child(views::windows_titlebar(window, p, !full_window_video))
                 .child(div().flex_1().min_h(px(0.0)).w_full().child(content))
                 .into_any_element();
         }
