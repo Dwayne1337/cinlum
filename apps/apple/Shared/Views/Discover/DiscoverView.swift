@@ -10,7 +10,7 @@ struct DiscoverView: View {
 
 private enum FeedPage {
     case home, discover
-    var title: String { self == .home ? "Home" : "Discover" }
+    var title: String { self == .home ? "Home" : "From Your Servers" }
 }
 
 private struct MediaFeedView: View {

@@ -12,6 +12,10 @@ struct LibraryView: View {
     private var fixedShowRoot: Bool { section.kind == .shows && section.serverType != .plex }
     private var supportsFilters: Bool { !collectionsMode && !(folderMode && section.serverType == .plex) }
     @State private var loadToken = UUID()
+    @State private var pageTask: Task<Void, Never>?
+    @State private var totalCount: Int32?
+    @State private var loadedSection: String?
+    @State private var loadedIDs = Set<String>()
     @State private var sortBy = "title"
     @State private var sortDescending = false
     @State private var unwatchedOnly = false
@@ -46,7 +50,7 @@ struct LibraryView: View {
                     Image(systemName: "wifi.exclamationmark").foregroundStyle(.orange)
                     Text(error).font(.subheadline).foregroundStyle(.secondary)
                     Spacer()
-                    Button("Retry") { Task { await loadItems(offset: nextOffset ?? 0) } }.disabled(isLoading)
+                    Button("Retry") { requestPage(offset: nextOffset ?? 0) }.disabled(isLoading)
                 }.padding(16)
             }
 
@@ -66,7 +70,7 @@ struct LibraryView: View {
                         #if os(iOS)
                         GeometryReader { proxy in
                             let available = max(1, proxy.size.width - 2 * CinlumLayout.inset)
-                            let columns = max(2, Int((available + 14) / 164))
+                            let columns = max(2, Int((available + 14) / 148))
                             let width = max(1, (available - 14 * CGFloat(columns - 1)) / CGFloat(columns))
                             libraryGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: columns), width: width)
                         }
@@ -140,13 +144,23 @@ struct LibraryView: View {
         }
         .onAppear { shuffle.show(section.scopedID) }
         .onChange(of: section.scopedID) { _, id in shuffle.show(id) }
-        .onDisappear { shuffle.show(nil) }
+        .onDisappear {
+            shuffle.show(nil)
+            pageTask?.cancel()
+            loadToken = UUID()
+            isLoading = false
+        }
         .task(id: section.scopedID) {
-            folderMode = section.kind == .homeVideos
-            folderStack = []
-            collectionsMode = false
-            selectedLetter = nil
-            await loadItems()
+            if loadedSection != section.scopedID {
+                loadedSection = section.scopedID
+                folderMode = section.kind == .homeVideos
+                folderStack = []
+                collectionsMode = false
+                selectedLetter = nil
+                reload()
+            } else if items.isEmpty && !isLoading {
+                requestPage()
+            }
         }
     }
 
@@ -200,18 +214,17 @@ struct LibraryView: View {
                             if query?.unwatchedOnly == true && updated.isWatched { reload() }
                         }
                     )
+                    .onAppear {
+                        guard let offset = nextOffset, loadError == nil, !isLoading,
+                              items.suffix(12).contains(where: { $0.scopedID == item.scopedID }) else { return }
+                        requestPage(offset: offset)
+                    }
                 }
             }
             .padding(.horizontal, CinlumLayout.inset)
             .padding(.vertical, 20)
             .blendedScrollbars()
-            if let offset = nextOffset {
-                Button(isLoading ? "Loading…" : "Load More") {
-                    Task { await loadItems(offset: offset) }
-                }
-                .disabled(isLoading)
-                .padding()
-            }
+            if isLoading { ProgressView("Loading more…").padding() }
         }
     }
 
@@ -227,7 +240,11 @@ struct LibraryView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Label(appState.librarySource(section), systemImage: section.kind.libraryIcon)
                     .font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                Text("\(items.count) \(items.count == 1 ? "item" : "items")").font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 5) {
+                    if unwatchedOnly { Text("Unwatched ·") }
+                    if let totalCount { Text("\(totalCount) titles") }
+                    else { Text("\(items.count) \(items.count == 1 ? "item" : "items")") }
+                }.font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             Menu {
@@ -445,27 +462,49 @@ struct LibraryView: View {
     }
 
     private func reload() {
-        // Retire the old parent synchronously, before scheduling the next read.
-        loadToken = UUID()
-        items = []
-        nextOffset = nil
         if !supportsFilters {
             unwatchedOnly = false
             favoritesOnly = false
             sortBy = "title"
             sortDescending = false
         }
-        Task { await loadItems() }
+        requestPage()
     }
 
-    private func loadItems(offset: Int32 = 0) async {
-        if offset != 0 && (isLoading || offset != nextOffset) { return }
-        if offset == 0 { items = []; nextOffset = nil }
+    private func requestPage(offset: Int32 = 0) {
+        guard offset == 0 || (!isLoading && offset == nextOffset) else { return }
+        pageTask?.cancel()
         let token = UUID()
         loadToken = token
+        if offset == 0 {
+            items = []
+            loadedIDs = []
+            nextOffset = nil
+            totalCount = nil
+        }
         isLoading = true
         loadError = nil
-        defer { if token == loadToken { isLoading = false } }
+        pageTask = Task {
+            guard !Task.isCancelled, loadToken == token else { return }
+            await loadItems(offset: offset, token: token)
+        }
+    }
+
+    private func loadItems(offset: Int32, token: UUID) async {
+        // A server or a stale connection can outlive the UI request. Release
+        // the spinner and retire the reply even when cancellation is delayed.
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(20))
+            guard token == loadToken else { return }
+            loadToken = UUID()
+            pageTask?.cancel()
+            isLoading = false
+            loadError = "The library took too long to respond. Try again."
+        }
+        defer {
+            timeout.cancel()
+            if token == loadToken { isLoading = false }
+        }
         guard var query = browseQuery else {
             do {
                 let result = try await appState.engine.getCollections(serverId: section.serverId, libraryId: section.id)
@@ -477,10 +516,10 @@ struct LibraryView: View {
         do {
             let page = try await appState.engine.getLibraryPage(query: query)
             guard token == loadToken, !Task.isCancelled else { return }
-            var seen = Set(items.map(\.scopedID))
-            let fresh = page.items.filter { seen.insert($0.scopedID).inserted }
+            let fresh = page.items.filter { loadedIDs.insert($0.scopedID).inserted }
+            totalCount = page.totalCount ?? totalCount
+            nextOffset = fresh.isEmpty ? nil : page.nextOffset(after: offset)
             items.append(contentsOf: fresh)
-            nextOffset = page.nextOffset(after: offset)
         } catch { if token == loadToken { loadError = error.userFacingMessage } }
     }
 }

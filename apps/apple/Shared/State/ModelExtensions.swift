@@ -333,3 +333,15 @@ struct RecordingSchedule {
         if unavailable { staleServers = Set(recordings.map(\.serverId)) }
     }
 }
+
+// Traverse once. A lazy collection may re-evaluate a filtering predicate
+// while computing its indices, so a stateful filter cannot safely use prefix.
+func uniqueSearchSuggestions(from items: some Sequence<MediaItem>) -> [MediaItem] {
+    var seen = Set<String>()
+    var result = [MediaItem]()
+    for item in items where seen.insert(item.scopedID).inserted {
+        result.append(item)
+        if result.count == 16 { break }
+    }
+    return result
+}

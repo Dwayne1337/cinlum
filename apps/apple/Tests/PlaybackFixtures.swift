@@ -1387,6 +1387,16 @@ extension PlaybackFixtures {
     }
 
     private static func checkWatchedResults(_ movie: MediaItem) {
+        var copy = movie
+        copy.serverId += "-other"
+        let duplicates = [[movie, movie], [movie, copy]].lazy.flatMap { $0 }
+        precondition(uniqueSearchSuggestions(from: duplicates) == [movie, copy])
+        let many = (0..<21).map { index in
+            var item = movie
+            item.id = String(index)
+            return item
+        }
+        precondition(uniqueSearchSuggestions(from: many) == Array(many.prefix(16)))
         var other = movie
         other.serverId = "B"
         var watched = movie

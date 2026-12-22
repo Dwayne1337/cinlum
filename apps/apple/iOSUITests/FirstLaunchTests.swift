@@ -64,6 +64,9 @@ final class FirstLaunchTests: XCTestCase {
         func selectDestination(_ title: String) {
             tap(destination(title))
         }
+        selectDestination("Watchlist")
+        XCTAssertTrue(heading("Watchlist").waitForExistence(timeout: transition))
+        XCTAssertTrue(app.staticTexts["Connect Plex"].waitForExistence(timeout: transition))
         if UIDevice.current.userInterfaceIdiom == .pad {
             selectDestination("Playlists")
             XCTAssertTrue(app.staticTexts["No Playlists"].waitForExistence(timeout: transition))
@@ -71,9 +74,9 @@ final class FirstLaunchTests: XCTestCase {
         if UIDevice.current.userInterfaceIdiom == .phone {
             defer { XCUIDevice.shared.orientation = .portrait }
             selectDestination("Library")
-            tap(app.buttons["Discover"])
-            XCTAssertTrue(app.navigationBars["Discover"].waitForExistence(timeout: transition))
-            tap(app.navigationBars["Discover"].buttons.firstMatch)
+            tap(app.buttons["From Your Servers"])
+            XCTAssertTrue(app.navigationBars["From Your Servers"].waitForExistence(timeout: transition))
+            tap(app.navigationBars["From Your Servers"].buttons.firstMatch)
             for orientation in [UIDeviceOrientation.landscapeLeft, .landscapeRight] {
                 XCUIDevice.shared.orientation = orientation
                 XCTAssertTrue(destination("Library").wait(for: \.isSelected, toEqual: true, timeout: transition))

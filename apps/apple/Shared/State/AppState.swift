@@ -80,6 +80,7 @@ enum SidebarDestination: Hashable {
     case home
     case discover
     case explore
+    case watchlist
     case search
     case library(String) // "\(serverId)::\(libraryId)"
     case playlists
@@ -94,6 +95,7 @@ enum SidebarDestination: Hashable {
         case .library: return .playlists
         case .downloads: return .home
         case .discover: return hidden.contains("discover") ? .home : self
+        case .watchlist: return hidden.contains("watchlist") ? .home : self
         case .explore: return hidden.contains("explore") ? .home : self
         case .search: return hidden.contains("search") ? .home : self
         case .liveTV: return hidden.contains("liveTV") ? .home : self

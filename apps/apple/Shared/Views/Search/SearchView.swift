@@ -12,6 +12,15 @@ struct SearchView: View {
     @State private var submittedQuery = ""
     @State private var selectedItem: MediaItem?
 
+    init(initialQuery: String = "") {
+        _query = State(initialValue: initialQuery)
+    }
+
+    private var suggestions: [MediaItem] {
+        let hubs = appState.visibleHomeHubs + appState.discoveryHubs
+        return uniqueSearchSuggestions(from: hubs.lazy.flatMap(\.items))
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             CinlumSearchBar(
@@ -75,6 +84,10 @@ struct SearchView: View {
                     }
                     .padding(.bottom, 40)
                 }
+            } else if !suggestions.isEmpty {
+                ScrollView {
+                    sectionRow("Suggested for you", items: suggestions, style: .poster)
+                }
             } else {
                 ContentUnavailableView("Cross-Server Search", systemImage: "magnifyingglass", description: Text("Search every connected Plex, Jellyfin, and Emby server at once."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -83,7 +96,19 @@ struct SearchView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(CinlumTheme.background(for: appState.settings.themeMode))
         .onDisappear { cancelPendingSearch() }
-        .onChange(of: query) { _, value in if value.isEmpty { clearSearch() } }
+        .onAppear {
+            if results == nil && !query.isEmpty { performSearch(query) }
+        }
+        .onChange(of: query) { _, value in
+            clearSearch()
+            let term = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard term.count >= 2 else { return }
+            searchTask = Task {
+                do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                guard !Task.isCancelled else { return }
+                performSearch(term)
+            }
+        }
         .navigationDestination(item: $selectedItem) { item in
             MediaDetailView(serverId: item.serverId, itemId: item.id, previewItem: item)
         }

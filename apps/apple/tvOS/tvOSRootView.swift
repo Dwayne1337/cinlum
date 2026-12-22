@@ -19,7 +19,7 @@ struct tvOSRootView: View {
                 NavigationStack {
                     DiscoverView()
                 }
-                .tabItem { Label("Discover", systemImage: "sparkles.tv") }
+                .tabItem { Label("Servers", systemImage: "sparkles.tv") }
                 .tag(SidebarDestination.discover)
             }
             NavigationStack {
@@ -27,11 +27,16 @@ struct tvOSRootView: View {
             }
             .tabItem { Label("Libraries", systemImage: "rectangle.stack.fill") }
             .tag(SidebarDestination.playlists)
+            if appState.sidebarVisible("watchlist") {
+                NavigationStack { WatchlistView() }
+                    .tabItem { Label("Watchlist", systemImage: "bookmark") }
+                    .tag(SidebarDestination.watchlist)
+            }
             if appState.sidebarVisible("explore") {
                 NavigationStack {
                     ExploreView()
                 }
-                .tabItem { Label("Explore", systemImage: "safari") }
+                .tabItem { Label("Catalogs", systemImage: "safari") }
                 .tag(SidebarDestination.explore)
             }
             if appState.sidebarVisible("search") {

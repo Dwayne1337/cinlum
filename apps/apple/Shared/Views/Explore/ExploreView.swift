@@ -23,19 +23,18 @@ struct ExploreView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                CinlumSearchBar(
-                    placeholder: "Search Seerr",
-                    text: $searchQuery,
-                    onSubmit: runCatalogSearch,
-                    onClear: clearSearch
-                )
-                .padding(.horizontal, CinlumLayout.inset)
-                .padding(.top, 20)
+                if configured {
+                    CinlumSearchBar(
+                        placeholder: "Search Seerr",
+                        text: $searchQuery,
+                        onSubmit: runCatalogSearch,
+                        onClear: clearSearch
+                    )
+                    .padding(.horizontal, CinlumLayout.inset)
+                    .padding(.top, 20)
+                }
 
-                if !configured {
-                    Text("To search or request titles, enter a Seerr URL and API key in Settings → Services.")
-                        .padding(.horizontal, CinlumLayout.inset)
-                } else if searchRevision == appState.seerrRevision, let searchMessage {
+                if searchRevision == appState.seerrRevision, let searchMessage {
                     Text(searchMessage).padding(.horizontal, CinlumLayout.inset)
                 }
                 if searchRevision == appState.seerrRevision, !searchResults.isEmpty {
@@ -74,7 +73,7 @@ struct ExploreView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(CinlumTheme.background(for: appState.settings.themeMode))
-        .cinlumPageTitle("Explore & Requests")
+        .cinlumPageTitle("Catalogs & Requests")
         .task(id: appState.seerrNeedsSave ? nil : appState.seerrRevision) {
             guard !appState.seerrNeedsSave else { return }
             // Settings saves each edit. Coalesce changes made in another window.
@@ -258,5 +257,128 @@ struct SeerrRequestSheet: View {
         }
         .padding(22)
         .cinlumSheetSize(width: CinlumLayout.tv(400, 1000))
+    }
+}
+
+struct WatchlistView: View {
+    @EnvironmentObject private var appState: AppState
+    @State private var removing = Set<String>()
+    @State private var filter: MediaType?
+
+    private var titles: [CatalogItem] {
+        appState.exploreResult?.rows.first { $0.id == "plex-watchlist" }?.items ?? []
+    }
+
+    var body: some View {
+        Group {
+            if !appState.servers.contains(where: { $0.serverType == .plex }) {
+                ContentUnavailableView {
+                    Label("Connect Plex", systemImage: "bookmark")
+                } description: {
+                    Text("Connect a Plex account to see its watchlist.")
+                } actions: {
+                    Button("Add server") { appState.showAddServerSheet = true }
+                }
+            } else if appState.isLoadingExplore && titles.isEmpty {
+                ProgressView("Loading watchlist…")
+            } else if appState.exploreResult?.failedRowIds.contains("plex-watchlist") == true ||
+                        (appState.exploreResult == nil && appState.exploreFailed) {
+                ContentUnavailableView {
+                    Label("Watchlist unavailable", systemImage: "wifi.exclamationmark")
+                } actions: {
+                    Button("Retry") { Task { await appState.refreshExplore() } }
+                }
+            } else if titles.isEmpty {
+                ContentUnavailableView("Your watchlist is empty", systemImage: "bookmark",
+                    description: Text("Use Add to Watchlist on a movie or series to save it here."))
+            } else {
+                let visible = titles.filter { filter == nil || $0.mediaType == filter }
+                ScrollView {
+                    LazyVStack(spacing: 12) {
+                        HStack {
+                            Text("\(visible.count) of \(titles.count) saved · Plex").foregroundStyle(.secondary)
+                            Spacer()
+                            Button {
+                                Task { await appState.refreshExplore() }
+                            } label: {
+                                Image(systemName: "arrow.clockwise").frame(minWidth: 44, minHeight: 44)
+                            }
+                            .accessibilityLabel("Refresh watchlist")
+                            .disabled(appState.isLoadingExplore)
+                        }
+                        Picker("Show", selection: $filter) {
+                            Text("All").tag(MediaType?.none)
+                            Text("Movies").tag(MediaType?.some(.movie))
+                            Text("Shows").tag(MediaType?.some(.show))
+                        }
+                        .pickerStyle(.segmented)
+                        if visible.isEmpty {
+                            Text("No saved titles match this filter.").foregroundStyle(.secondary)
+                        }
+                        ForEach(visible.map(CatalogCard.init)) { card in
+                            let item = card.item
+                            HStack(spacing: 12) {
+                                NavigationLink {
+                                    SearchView(initialQuery: item.title)
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        AsyncImage(url: item.posterUrl.flatMap(URL.init(string:))) { image in
+                                            image.resizable().scaledToFill()
+                                        } placeholder: {
+                                            Image(systemName: item.mediaType == .show ? "tv" : "film")
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .frame(width: 56, height: 84)
+                                        .background(.quaternary)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                        VStack(alignment: .leading, spacing: 5) {
+                                            Text(item.title).font(.headline).lineLimit(2).foregroundStyle(.primary)
+                                            HStack(spacing: 6) {
+                                                Text(item.mediaType == .show ? "Series" : "Movie")
+                                                if let year = item.year { Text(String(year)) }
+                                            }.font(.caption).foregroundStyle(.secondary)
+                                            Label("Find in libraries", systemImage: "magnifyingglass").font(.caption)
+                                        }
+                                        Spacer()
+                                    }.contentShape(Rectangle())
+                                }
+                                Button {
+                                    remove(item)
+                                } label: {
+                                    Image(systemName: "bookmark.slash").frame(minWidth: 44, minHeight: 44)
+                                }
+                                .accessibilityLabel("Remove \(item.title) from watchlist")
+                                .disabled(removing.contains(item.id))
+                            }
+                            Divider()
+                        }
+                    }.padding(.horizontal, CinlumLayout.inset)
+                }
+                .refreshable { await appState.refreshExplore() }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(CinlumTheme.background(for: appState.settings.themeMode))
+        .cinlumPageTitle("Watchlist")
+        .task(id: appState.profileRevision) {
+            if appState.servers.contains(where: { $0.serverType == .plex }) {
+                await appState.refreshExplore()
+            }
+        }
+    }
+
+    private func remove(_ item: CatalogItem) {
+        guard let profile = appState.activeProfile?.id, removing.insert(item.id).inserted else { return }
+        let revision = appState.profileRevision
+        Task {
+            defer { removing.remove(item.id) }
+            do {
+                try await appState.engine.toggleWatchlistForProfile(profileId: profile, ratingKey: item.id, add: false)
+                guard revision == appState.profileRevision else { return }
+                await appState.refreshExplore()
+            } catch {
+                if revision == appState.profileRevision { appState.errorBanner = error.userFacingMessage }
+            }
+        }
     }
 }

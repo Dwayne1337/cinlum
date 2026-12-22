@@ -27,7 +27,7 @@ struct iOSRootView: View {
     private var selectedTab: Binding<SidebarDestination> {
         Binding(get: {
             switch appState.selection ?? .home {
-            case .home, .search, .settings: return appState.selection ?? .home
+            case .home, .watchlist, .search, .settings: return appState.selection ?? .home
             default: return .playlists
             }
         }, set: { appState.selection = $0 })
@@ -118,6 +118,12 @@ struct iOSRootView: View {
             .tag(SidebarDestination.playlists)
 
             NavigationStack {
+                WatchlistView().browseHeader("Watchlist") {}
+            }
+            .toolbar(.hidden, for: .tabBar)
+            .tag(SidebarDestination.watchlist)
+
+            NavigationStack {
                 SearchView()
                     .browseHeader("Search") {}
             }
@@ -136,6 +142,7 @@ struct iOSRootView: View {
                 HStack(spacing: 0) {
                     tab(.home, "Home", "house")
                     tab(.playlists, "Library", "rectangle.stack")
+                    tab(.watchlist, "Watchlist", "bookmark")
                     tab(.search, "Search", "magnifyingglass")
                     tab(.settings, "Settings", "gearshape")
                 }
@@ -221,6 +228,8 @@ struct iOSRootView: View {
                             .padding()
                     }
                     .foregroundStyle(.primary)
+                    .background(CinlumTheme.sidebar)
+                    .overlay(alignment: .top) { Divider() }
                 }
                 .background(CinlumTheme.sidebar.ignoresSafeArea())
             } detail: {
@@ -229,6 +238,7 @@ struct iOSRootView: View {
                     case .home: HomeView()
                     case .discover: DiscoverView()
                     case .explore: ExploreView()
+                    case .watchlist: WatchlistView()
                     case .search: SearchView()
                     case .library(let key):
                         if let lib = appState.libraries.first(where: { "\($0.serverId)::\($0.id)" == key }) {
