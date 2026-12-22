@@ -114,12 +114,19 @@ fn render_detail_view(
     };
     // Measure wrapped text at its final width before the hero computes its height.
     // A percentage width with a max-width can otherwise reserve fewer lines than it paints.
-    let text_width = (f32::from(window.viewport_size().width)
-        - crate::theme::SIDEBAR_WIDTH
-        - 56.0
-        - 184.0
-        - 26.0)
-        .clamp(0.0, 740.0);
+    let width = (f32::from(window.viewport_size().width) - crate::theme::SIDEBAR_WIDTH).max(0.0);
+    let text_width = (width - 56.0 - 184.0 - 26.0).clamp(0.0, 740.0);
+    // A missing backdrop falls back to the poster, which already has its
+    // own portrait slot. Only let actual banner art grow the header.
+    let banner_height = backdrop
+        .as_ref()
+        .filter(|_| item.art_url.is_some())
+        .map(|image| {
+            let size = image.size(0);
+            width * size.height.0 as f32 / size.width.0.max(1) as f32
+        })
+        .unwrap_or_default()
+        .max(380.0);
 
     let mut actions = div()
         .w_full()
@@ -208,7 +215,6 @@ fn render_detail_view(
             .relative()
             .flex_none()
             .w_full()
-            .min_h(px(380.0))
             .overflow_hidden()
             .bg(p.surface)
             .child(match backdrop {
@@ -216,7 +222,7 @@ fn render_detail_view(
                     .absolute()
                     .inset_0()
                     .size_full()
-                    .object_fit(ObjectFit::Cover)
+                    .object_fit(ObjectFit::Contain)
                     .into_any_element(),
                 None => div().absolute().inset_0().bg(p.elevated).into_any_element(),
             })
@@ -234,10 +240,12 @@ fn render_detail_view(
                 div()
                     .relative()
                     .w_full()
+                    .min_h(px(banner_height))
                     .p(px(28.0))
                     .pt(px(top))
                     .flex()
                     .flex_col()
+                    .justify_between()
                     .gap(px(20.0))
                     .child(
                         div().flex().items_center().justify_between().child(

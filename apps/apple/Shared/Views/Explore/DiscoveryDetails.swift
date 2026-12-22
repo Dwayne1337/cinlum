@@ -199,14 +199,12 @@ private struct CatalogTitlePage: View {
             let item = detail.item
             VStack(alignment: .leading, spacing: 12) {
                 if let url = item.backdropUrl.flatMap(URL.init(string:)) {
-                    AsyncImage(url: url) { image in
-                        image.resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 12))
-                    } placeholder: { EmptyView() }
-                    .frame(maxHeight: CinlumLayout.tv(250, 400))
+                    DetailArtwork(url: url)
+                        .padding(.horizontal, -CinlumLayout.inset)
                 }
                 let info = [item.year.map(String.init)].compactMap { $0 } + detail.genres
                 if !info.isEmpty { Text(info.joined(separator: " · ")).foregroundStyle(.secondary) }
-                if let summary = item.summary { Text(summary) }
+                if let summary = item.summary { DetailSynopsis(text: summary).id(summary) }
                 if detail.metadataError != nil { Text("Some details could not be loaded.").foregroundStyle(.secondary) }
                 if item.source == .plexDiscover {
                     if let saved = appState.exploreResult?.isSavedOnPlex(item.id) {

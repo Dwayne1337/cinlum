@@ -126,8 +126,8 @@ struct MediaDetailView: View {
             } else if isLoading {
                 ProgressView("Loading details...")
                     .frame(maxWidth: .infinity, minHeight: 400)
-            } else {
-                ContentUnavailableView("Details Unavailable", systemImage: "wifi.exclamationmark", description: Text("Check the server connection and try again."))
+            } else if loadError == nil {
+                ContentUnavailableView("Details Unavailable", systemImage: "film")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -253,50 +253,10 @@ struct MediaDetailView: View {
 
     private func heroHeader(_ item: MediaItem, sideInset: CGFloat) -> some View {
         let hasArtwork = hasHeroArtwork
-        return ZStack(alignment: .bottomLeading) {
-            GeometryReader { geo in
-                if let art = item.artUrl ?? item.thumbUrl, let url = URL(string: art) {
-                    AsyncImage(url: url) { phase in
-                        if case .success(let img) = phase {
-                            img.resizable()
-                                .aspectRatio(contentMode: .fill)
-                                .frame(width: geo.size.width, height: geo.size.height)
-                                .clipped()
-                        } else if case .failure = phase {
-                            Color(white: 0.09).onAppear { artworkUnavailable = true }
-                        } else {
-                            Color(white: 0.09)
-                        }
-                    }
-                } else {
-                    Color(white: 0.09)
-                }
+        return DetailBannerLayout {
+            DetailArtwork(url: (item.artUrl ?? item.thumbUrl).flatMap(URL.init(string:))) {
+                artworkUnavailable = true
             }
-            #if os(iOS)
-            .frame(minHeight: hasArtwork ? (compactHeight ? 280 : 340) : 0)
-            #else
-            .frame(height: CinlumLayout.tv(420, 610))
-            #endif
-            .clipped()
-
-            #if os(iOS)
-            LinearGradient(stops: [
-                .init(color: .black.opacity(0.5), location: 0),
-                .init(color: .black.opacity(0.16), location: 0.26),
-                .init(color: .black.opacity(0.65), location: 0.61),
-                .init(color: .black, location: 1)
-            ], startPoint: .top, endPoint: .bottom)
-            #else
-            LinearGradient(
-                colors: [.clear, CinlumTheme.background(for: appState.settings.themeMode).opacity(0.75), CinlumTheme.background(for: appState.settings.themeMode)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-
-            #endif
-            #if os(tvOS)
-            TVArtworkShade()
-            #endif
 
             #if !os(iOS)
             HStack(alignment: .bottom, spacing: CinlumLayout.tv(22, 52)) {
@@ -326,12 +286,7 @@ struct MediaDetailView: View {
             #endif
         }
         .frame(maxWidth: .infinity)
-        #if os(iOS)
-        .frame(minHeight: hasArtwork ? (compactHeight ? 280 : 340) : 0)
-        #else
-        .frame(height: CinlumLayout.tv(420, 610))
-        #endif
-        .clipped()
+        .background(Color.black)
     }
 
     private func metadata(_ item: MediaItem) -> some View {
@@ -587,6 +542,60 @@ struct MediaDetailView: View {
                 .padding(.horizontal, CinlumLayout.inset)
             }
         }
+    }
+}
+
+// Keep the full image pinned to the top. On narrow screens and at large
+// text sizes the controls can extend below it without changing its aspect ratio.
+struct DetailBannerLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+        let fit = ProposedViewSize(width: width, height: nil)
+        let sizes = subviews.map { $0.sizeThatFits(fit) }
+        return CGSize(width: width ?? sizes.map(\.width).max() ?? 0,
+                      height: sizes.map(\.height).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let fit = ProposedViewSize(width: bounds.width, height: nil)
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.minY), anchor: .topLeading, proposal: fit)
+        subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.maxY), anchor: .bottomLeading, proposal: fit)
+    }
+}
+
+struct DetailArtwork: View {
+    let url: URL?
+    var onFailure: () -> Void = {}
+
+    var body: some View {
+        AsyncImage(url: url) { phase in
+            switch phase {
+            case .success(let image):
+                image.resizable().scaledToFit()
+            case .failure:
+                Color.black.frame(height: 0).onAppear(perform: onFailure)
+            default:
+                if url != nil {
+                    Color(white: 0.09).aspectRatio(16.0 / 9.0, contentMode: .fit)
+                } else {
+                    Color.black.frame(height: 0)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .overlay {
+            LinearGradient(stops: [
+                .init(color: .black.opacity(0.38), location: 0),
+                .init(color: .clear, location: 0.2),
+                .init(color: .black.opacity(0.12), location: 0.46),
+                .init(color: .black.opacity(0.7), location: 0.76),
+                .init(color: .black, location: 1)
+            ], startPoint: .top, endPoint: .bottom)
+            #if os(tvOS)
+            TVArtworkShade()
+            #endif
+        }
+        .accessibilityHidden(true)
     }
 }
 
