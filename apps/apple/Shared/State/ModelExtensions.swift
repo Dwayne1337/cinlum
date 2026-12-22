@@ -24,11 +24,10 @@ extension Array where Element == MediaItem {
 }
 
 extension SearchResults {
-    // People rows show only a name. Use Swift's canonical String equality
-    // for both deduplication and the SwiftUI row identity.
-    var personNames: [String] {
+    // A name can recur across servers. Keep the first credit for the detail lookup.
+    var uniquePeople: [PersonCredit] {
         var seen = Set<String>()
-        return people.compactMap { seen.insert($0.name).inserted ? $0.name : nil }
+        return people.filter { seen.insert($0.name).inserted }
     }
 
     mutating func updateWatched(_ updated: MediaItem) {
@@ -36,6 +35,14 @@ extension SearchResults {
         shows.updateWatched(updated)
         episodes.updateWatched(updated)
         music.updateWatched(updated)
+    }
+}
+
+extension ExploreResult {
+    // Successful empty feeds omit their row. A failed lookup has unknown membership.
+    func isSavedOnPlex(_ key: String) -> Bool? {
+        guard !failedRowIds.contains("plex-watchlist") else { return nil }
+        return rows.first { $0.id == "plex-watchlist" }?.items.contains { $0.id == key } ?? false
     }
 }
 

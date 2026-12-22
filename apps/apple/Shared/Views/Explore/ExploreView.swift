@@ -43,13 +43,13 @@ struct ExploreView: View {
 
                 if appState.exploreFailed {
                     VStack(alignment: .leading) {
-                        Text("Some Explore catalogs could not be loaded.")
+                        Text("Some catalogs could not be loaded.")
                         Button("Retry") { Task { await appState.refreshExplore() } }
                             .disabled(appState.isLoadingExplore)
                     }.padding(.horizontal, CinlumLayout.inset)
                 }
                 if appState.isLoadingExplore && appState.exploreResult?.rows.isEmpty != false {
-                    ProgressView("Loading Explore catalogs…")
+                    ProgressView("Loading catalogs…")
                         .frame(maxWidth: .infinity, minHeight: 300)
                 } else if let result = appState.exploreResult {
                     if result.rows.isEmpty && !appState.exploreFailed {
@@ -88,7 +88,10 @@ struct ExploreView: View {
             selectedForRequest = nil
         }
         .onChange(of: searchQuery) { _, _ in clearSearch() }
-        .onDisappear(perform: clearSearch)
+        .onDisappear {
+            // Keep the link and its results alive when a catalog title opens.
+            if searchResults.isEmpty { clearSearch() }
+        }
         .sheet(item: $selectedForRequest) { card in
             SeerrRequestSheet(item: card.item, revision: card.revision)
         }
@@ -103,33 +106,7 @@ struct ExploreView: View {
                     ForEach(items.map(CatalogCard.init)) { card in
                         let item = card.item
                         VStack(alignment: .leading, spacing: 6) {
-                            ZStack(alignment: .topTrailing) {
-                                Group {
-                                    if let p = item.posterUrl, let url = URL(string: p) {
-                                        AsyncImage(url: url) { img in
-                                            img.resizable().aspectRatio(contentMode: .fill)
-                                        } placeholder: {
-                                            Color(white: 0.14)
-                                        }
-                                    } else {
-                                        Color(white: 0.14)
-                                            .overlay(Image(systemName: "film").foregroundStyle(.secondary))
-                                    }
-                                }
-                                .frame(width: CinlumLayout.tv(158, 253), height: CinlumLayout.tv(237, 379))
-                                .clipped()
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .strokeBorder(.white.opacity(0.08), lineWidth: 0.75)
-                                )
-
-                                if let status = item.seerrStatus {
-                                    BadgePill(text: status, tint: status == "Available" ? .green : .indigo)
-                                        .padding(6)
-                                }
-                            }
-                            Text(item.title).cinlumText(.poster).lineLimit(1)
+                            CatalogPosterLink(item: item)
                             HStack {
                                 if let y = item.year { Text(String(y)).font(.caption).foregroundStyle(.secondary) }
                                 Spacer()

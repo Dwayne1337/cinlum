@@ -844,7 +844,7 @@ struct VideoPlayerOverlayView: View {
         HStack(spacing: 18) {
             Button { seekFromControls(to: player.currentTimeMs - 10_000) } label: {
                 Image(systemName: "gobackward.10").font(.system(size: CinlumLayout.tv(23, 36)))
-                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()).contentShape(Rectangle())
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(controlsDisabled)
@@ -865,7 +865,7 @@ struct VideoPlayerOverlayView: View {
 
             Button { seekFromControls(to: player.currentTimeMs + 10_000) } label: {
                 Image(systemName: "goforward.10").font(.system(size: CinlumLayout.tv(23, 36)))
-                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()).contentShape(Rectangle())
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(controlsDisabled)
@@ -876,7 +876,7 @@ struct VideoPlayerOverlayView: View {
                     Task { await appState.advanceVideo(next, from: videoID) }
                 } label: {
                     Image(systemName: "forward.end.fill").font(.system(size: CinlumLayout.tv(18, 34)))
-                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()).contentShape(Rectangle())
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(!VideoAuthority(appState.watchTogetherState).permitsAdvance)
@@ -893,7 +893,7 @@ struct VideoPlayerOverlayView: View {
             if !player.currentChapters.isEmpty {
                 Button { showChaptersPopover.toggle() } label: {
                     Image(systemName: "list.bullet.rectangle")
-                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()).contentShape(Rectangle())
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Chapters")
@@ -902,7 +902,7 @@ struct VideoPlayerOverlayView: View {
 
             Button { showTracksPopover.toggle() } label: {
                 Image(systemName: "captions.bubble")
-                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()).contentShape(Rectangle())
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Audio and subtitles")
@@ -912,7 +912,7 @@ struct VideoPlayerOverlayView: View {
 
             Button { showSettingsPopover.toggle() } label: {
                 Image(systemName: "slider.horizontal.3")
-                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()).contentShape(Rectangle())
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Playback Settings")

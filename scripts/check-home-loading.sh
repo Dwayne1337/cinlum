@@ -23,6 +23,7 @@ swiftc -O -parse-as-library \
     apps/apple/Shared/Views/Components/ProfileAvatar.swift \
     apps/apple/Shared/Views/Components/MediaCardView.swift \
     apps/apple/Shared/Views/Detail/MediaDetailView.swift \
+    apps/apple/Shared/Views/Explore/DiscoveryDetails.swift \
     apps/apple/Shared/Views/Downloads/DownloadUpdates.swift \
     apps/apple/Tests/DownloadUpdateFixtures.swift \
     apps/apple/Tests/ViewFixtures.swift \

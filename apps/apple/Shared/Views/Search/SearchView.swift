@@ -63,23 +63,7 @@ struct SearchView: View {
                         if !res.episodes.isEmpty { sectionRow("Episodes", items: res.episodes, style: .landscape) }
                         if !res.music.isEmpty { sectionRow("Music", items: res.music, style: .square) }
                         if !res.people.isEmpty {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text("People").cinlumText(.section).padding(.horizontal, CinlumLayout.inset)
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    LazyHStack(spacing: CinlumLayout.tv(16, 36)) {
-                                        ForEach(res.personNames, id: \.self) { name in
-                                            VStack {
-                                                Circle().fill(.quaternary)
-                                                    .frame(width: CinlumLayout.tv(64, 132), height: CinlumLayout.tv(64, 132))
-                                                    .overlay(Image(systemName: "person.fill").foregroundStyle(.secondary))
-                                                Text(name).font(.caption.bold()).lineLimit(1)
-                                            }
-                                            .frame(width: CinlumLayout.tv(82, 190))
-                                        }
-                                    }
-                                    .padding(.horizontal, CinlumLayout.inset)
-                                }
-                            }
+                            PeopleRow(title: "People", credits: res.uniquePeople, server: nil)
                         }
                     }
                     .padding(.bottom, 40)

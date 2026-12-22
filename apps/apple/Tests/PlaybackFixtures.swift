@@ -540,6 +540,13 @@ enum PlaybackFixtures {
         }
         candidate.id = "0"
         precondition(candidate.requestTMDBID == nil && catalog.requestTMDBID == 42)
+        var feed = ExploreResult(rows: [], configured: true, failedRowIds: [])
+        precondition(feed.isSavedOnPlex("42") == false)
+        feed.failedRowIds = ["plex-watchlist"]
+        precondition(feed.isSavedOnPlex("42") == nil)
+        feed.failedRowIds = ["plex-trending"]
+        feed.rows = [CatalogRow(id: "plex-watchlist", title: "Saved", source: .plexDiscover, items: [catalog])]
+        precondition(feed.isSavedOnPlex("42") == true && feed.isSavedOnPlex("7") == false)
         let card = CatalogCard(item: catalog)
         catalog.mediaType = .show
         precondition(CatalogCard(item: catalog).id != card.id && catalog.id == card.item.id)
@@ -1406,7 +1413,8 @@ extension PlaybackFixtures {
         search.people = ["René", "Ari", "Rene\u{301}", "Ari", "Renée"].enumerated().map { index, name in
             PersonCredit(id: String(index), name: name, role: nil, kind: "actor", thumbUrl: nil)
         }
-        precondition(search.personNames == ["René", "Ari", "Renée"])
+        precondition(search.uniquePeople.map(\.name) == ["René", "Ari", "Renée"])
+        precondition(search.uniquePeople.map(\.id) == ["0", "1", "4"])
         library.updateWatched(watched)
         search.updateWatched(watched)
         precondition(library == [watched, other] && search.movies == library)

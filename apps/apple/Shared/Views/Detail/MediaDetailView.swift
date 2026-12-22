@@ -92,7 +92,7 @@ struct MediaDetailView: View {
 
                     // Cast & Crew
                     if let cast = detail?.cast, !cast.isEmpty {
-                        castRow(cast)
+                        PeopleRow(title: "Cast & Crew", credits: cast, server: item.serverId)
                     }
 
                     // Related
@@ -547,40 +547,6 @@ struct MediaDetailView: View {
                 LazyHStack(spacing: 16) {
                     ForEach(details.displayedItems(items), id: \.scopedID) { child in
                         detailCard(child, style: style)
-                    }
-                }
-                .padding(.horizontal, CinlumLayout.inset)
-            }
-        }
-    }
-
-    private func castRow(_ cast: [PersonCredit]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Cast & Crew").cinlumText(.section).padding(.horizontal, CinlumLayout.inset)
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 16) {
-                    ForEach(cast.prefix(16), id: \.name) { person in
-                        VStack(spacing: 6) {
-                            Group {
-                                if let thumb = person.thumbUrl, let url = URL(string: thumb) {
-                                    AsyncImage(url: url) { img in
-                                        img.resizable().aspectRatio(contentMode: .fill)
-                                    } placeholder: {
-                                        Circle().fill(.quaternary)
-                                    }
-                                } else {
-                                    Circle().fill(.quaternary)
-                                        .overlay(Image(systemName: "person.fill").foregroundStyle(.secondary))
-                                }
-                            }
-                            .frame(width: CinlumLayout.tv(72, 142), height: CinlumLayout.tv(72, 142))
-                            .clipShape(Circle())
-                            Text(person.name).font(.caption.bold()).lineLimit(1)
-                            if let role = person.role {
-                                Text(role).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                        }
-                        .frame(width: CinlumLayout.tv(86, 180))
                     }
                 }
                 .padding(.horizontal, CinlumLayout.inset)
