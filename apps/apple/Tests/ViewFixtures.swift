@@ -3,6 +3,11 @@ import SwiftUI
 @MainActor
 enum ViewFixtures {
     static func checkDetails(_ source: MediaDetail) {
+        checkEpisodeParents(source.item)
+        precondition(DetailSynopsis.preview("Eine kurze Beschreibung.") == nil)
+        precondition(DetailSynopsis.preview("Er kommt. Sie geht!   ") == nil)
+        precondition(DetailSynopsis.preview("Er kommt. Sie geht! Was nun?") == "Er kommt. Sie geht!")
+        precondition(DetailSynopsis.preview("One? Two.\nThree.") == "One? Two.")
         let primary = source.item
         var copy = source
         copy.item.serverId = "other"
@@ -64,6 +69,26 @@ enum ViewFixtures {
             }
             fatalError("Avatar fetch was neither released nor cancelled")
         }
+    }
+
+    private static func checkEpisodeParents(_ source: MediaItem) {
+        var episode = source
+        episode.mediaType = .episode
+        episode.grandparentId = "series"
+        episode.grandparentTitle = "Dexter"
+        episode.parentId = "season"
+        episode.parentIndexNumber = 6
+        episode.indexNumber = 10
+        var detail = episode
+        detail.grandparentId = nil
+        detail.parentId = nil
+        let links = EpisodeParents(item: detail, preview: episode)
+        precondition(links.series == "Dexter" && links.seriesID == "series")
+        precondition(links.season == "S6" && links.episode == "E10" && links.seasonID == "season")
+        detail.serverId = "another-server"
+        detail.parentIndexNumber = 0
+        let copy = EpisodeParents(item: detail, preview: episode)
+        precondition(copy.seriesID == nil && copy.seasonID == nil && copy.season == "S0")
     }
 
     static func checkAvatars() async throws {

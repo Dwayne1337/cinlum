@@ -23,6 +23,10 @@ struct MediaDetailView: View {
 
     @Environment(\.playbackScene) private var scene
     @EnvironmentObject private var appState: AppState
+    #if os(iOS)
+    @Environment(\.verticalSizeClass) private var heightClass
+    private var compactHeight: Bool { heightClass == .compact }
+    #endif
     @State private var mixTask: Task<Void, Never>?
     @State private var details = DetailSources()
     private var sources: [MediaDetail] { details.values }
@@ -50,8 +54,26 @@ struct MediaDetailView: View {
     }
     private var detail: MediaDetail? { selected?.detail ?? sources.first }
     private var item: MediaItem? { (detail?.item ?? previewItem).map(details.displayedItem) }
+    private var hasHeroArtwork: Bool {
+        guard let item, !artworkUnavailable, loadError == nil else { return false }
+        return item.artUrl != nil || item.thumbUrl != nil
+    }
 
     var body: some View {
+        #if os(iOS)
+        GeometryReader { proxy in
+            // Only the artwork extends behind the camera in landscape.
+            // A regular-height split view can report the entire sidebar as a leading inset.
+            let inset = hasHeroArtwork && compactHeight ? max(proxy.safeAreaInsets.leading, proxy.safeAreaInsets.trailing) : 0
+            detailContent(sideInset: inset)
+                .ignoresSafeArea(.container, edges: hasHeroArtwork ? (compactHeight ? [.horizontal, .top] : .top) : [])
+        }
+        #else
+        detailContent(sideInset: 0)
+        #endif
+    }
+
+    private func detailContent(sideInset: CGFloat) -> some View {
         ScrollView {
             if let loadError {
                 VStack(spacing: 12) {
@@ -61,7 +83,8 @@ struct MediaDetailView: View {
             }
             if let item {
                 VStack(alignment: .leading, spacing: 26) {
-                    heroHeader(item)
+                    heroHeader(item, sideInset: sideInset)
+                        .padding(.horizontal, -sideInset)
 
                     if let scores = detail?.trackerScores, !scores.isEmpty {
                         scoresBar(scores)
@@ -72,10 +95,8 @@ struct MediaDetailView: View {
                     }
 
                     if let summary = item.summary, !summary.isEmpty {
-                        Text(summary)
-                            .font(.body)
-                            .foregroundStyle(.secondary)
-                            .lineSpacing(4)
+                        DetailSynopsis(text: summary)
+                            .id(summary)
                             .frame(maxWidth: CinlumLayout.tv(820, 1320), alignment: .leading)
                             .padding(.horizontal, CinlumLayout.inset)
                     }
@@ -100,6 +121,7 @@ struct MediaDetailView: View {
                         horizontalRow(title: "More Like This", items: related, style: .poster)
                     }
                 }
+                .padding(.horizontal, sideInset)
                 .padding(.bottom, 48)
             } else if isLoading {
                 ProgressView("Loading details...")
@@ -112,6 +134,8 @@ struct MediaDetailView: View {
         .background(CinlumTheme.background(for: appState.settings.themeMode))
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(hasHeroArtwork ? .hidden : .automatic, for: .navigationBar)
+        .detailScrollEdge(hasArtwork: hasHeroArtwork)
         #elseif os(macOS)
         .ignoresSafeArea(edges: .top)
         #endif
@@ -227,8 +251,8 @@ struct MediaDetailView: View {
         }
     }
 
-    private func heroHeader(_ item: MediaItem) -> some View {
-        let hasArtwork = !artworkUnavailable && (item.artUrl != nil || item.thumbUrl != nil)
+    private func heroHeader(_ item: MediaItem, sideInset: CGFloat) -> some View {
+        let hasArtwork = hasHeroArtwork
         return ZStack(alignment: .bottomLeading) {
             GeometryReader { geo in
                 if let art = item.artUrl ?? item.thumbUrl, let url = URL(string: art) {
@@ -249,14 +273,19 @@ struct MediaDetailView: View {
                 }
             }
             #if os(iOS)
-            .frame(minHeight: hasArtwork ? 340 : 0)
+            .frame(minHeight: hasArtwork ? (compactHeight ? 280 : 340) : 0)
             #else
             .frame(height: CinlumLayout.tv(420, 610))
             #endif
             .clipped()
 
             #if os(iOS)
-            LinearGradient(colors: [.black.opacity(0.12), .black.opacity(0.62), .black.opacity(0.98)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(stops: [
+                .init(color: .black.opacity(0.5), location: 0),
+                .init(color: .black.opacity(0.16), location: 0.26),
+                .init(color: .black.opacity(0.65), location: 0.61),
+                .init(color: .black, location: 1)
+            ], startPoint: .top, endPoint: .bottom)
             #else
             LinearGradient(
                 colors: [.clear, CinlumTheme.background(for: appState.settings.themeMode).opacity(0.75), CinlumTheme.background(for: appState.settings.themeMode)],
@@ -290,13 +319,15 @@ struct MediaDetailView: View {
             .padding(28)
             #else
             metadata(item)
-                .padding(.horizontal, CinlumLayout.inset).padding(.bottom, 24).padding(.top, hasArtwork ? 120 : 24)
+                .padding(.horizontal, CinlumLayout.inset + sideInset)
+                .padding(.bottom, 24)
+                .padding(.top, hasArtwork ? (compactHeight ? 72 : 150) : 24)
                 .environment(\.colorScheme, .dark)
             #endif
         }
         .frame(maxWidth: .infinity)
         #if os(iOS)
-        .frame(minHeight: hasArtwork ? 340 : 0)
+        .frame(minHeight: hasArtwork ? (compactHeight ? 280 : 340) : 0)
         #else
         .frame(height: CinlumLayout.tv(420, 610))
         #endif
@@ -307,6 +338,9 @@ struct MediaDetailView: View {
         let choice = selected
         let badges = choice?.badges ?? item.badges
         return VStack(alignment: .leading, spacing: 10) {
+            if item.mediaType == .episode {
+                EpisodeHierarchy(item: item, preview: previewItem)
+            }
             HStack(spacing: 6) {
                 if let res = badges.resolution { BadgePill(text: res) }
                 if badges.isDolbyVision { BadgePill(text: "Dolby Vision", tint: .indigo) }
@@ -365,6 +399,7 @@ struct MediaDetailView: View {
                     } label: {
                         Label(item.mediaType == .show ? "Seasons" : (item.viewOffsetMs > 0 ? "Resume" : "Play"), systemImage: item.mediaType == .show ? "list.bullet" : "play.fill")
                             .labelStyle(.titleAndIcon)
+                            .fixedSize(horizontal: true, vertical: false)
                             .font(.system(size: CinlumLayout.tv(14, 30), weight: .bold))
                             #if !os(tvOS)
                             .foregroundStyle(.black)
@@ -551,6 +586,130 @@ struct MediaDetailView: View {
                 }
                 .padding(.horizontal, CinlumLayout.inset)
             }
+        }
+    }
+}
+
+struct DetailSynopsis: View {
+    let text: String
+    @State private var expanded = false
+
+    static func preview(_ text: String) -> String? {
+        var sentences = 0
+        var end: String.Index?
+        text.enumerateSubstrings(in: text.startIndex..<text.endIndex, options: [.bySentences, .substringNotRequired]) {
+            _, range, _, stop in
+            sentences += 1
+            if sentences == 2 {
+                end = range.upperBound
+                stop = true
+            }
+        }
+        guard let end, text[end...].contains(where: { !$0.isWhitespace }) else { return nil }
+        return text[..<end].trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        let short = Self.preview(text)
+        VStack(alignment: .leading, spacing: 0) {
+            Text(expanded ? text : short ?? text)
+                .font(.body)
+                .foregroundStyle(.secondary)
+                .lineSpacing(4)
+                .fixedSize(horizontal: false, vertical: true)
+            if short != nil {
+                Button {
+                    expanded.toggle()
+                } label: {
+                    Label(expanded ? "Read less" : "Read more", systemImage: expanded ? "chevron.up" : "chevron.down")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("detail.synopsis.toggle")
+            }
+        }
+    }
+}
+
+struct EpisodeParents {
+    let series: String?
+    let seriesID: String?
+    let season: String?
+    let seasonID: String?
+    let episode: String?
+
+    init(item: MediaItem, preview: MediaItem?) {
+        // A selected copy may live on a different server with unrelated IDs.
+        let fallback = preview?.scopedID == item.scopedID ? preview : nil
+        func nonempty(_ value: String?) -> String? {
+            guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+            return trimmed
+        }
+        seriesID = nonempty(item.grandparentId) ?? nonempty(fallback?.grandparentId)
+        seasonID = nonempty(item.parentId) ?? nonempty(fallback?.parentId)
+        series = nonempty(item.grandparentTitle) ?? nonempty(fallback?.grandparentTitle) ?? (seriesID == nil ? nil : "Series")
+        season = (item.parentIndexNumber ?? fallback?.parentIndexNumber).map { "S\($0)" }
+            ?? nonempty(item.parentTitle) ?? nonempty(fallback?.parentTitle) ?? (seasonID == nil ? nil : "Season")
+        episode = (item.indexNumber ?? fallback?.indexNumber).map { "E\($0)" }
+    }
+}
+
+#if os(iOS)
+private extension View {
+    @ViewBuilder func detailScrollEdge(hasArtwork: Bool) -> some View {
+        if #available(iOS 26, *) {
+            scrollEdgeEffectHidden(hasArtwork, for: .top)
+        } else {
+            self
+        }
+    }
+}
+#endif
+
+private struct EpisodeHierarchy: View {
+    let item: MediaItem
+    let preview: MediaItem?
+
+    var body: some View {
+        let parents = EpisodeParents(item: item, preview: preview)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 16) { links(parents) }
+                .fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading, spacing: 0) { links(parents) }
+        }
+        .font(.headline)
+        #if !os(tvOS)
+        .foregroundStyle(.white)
+        .buttonStyle(.plain)
+        #endif
+    }
+
+    @ViewBuilder private func links(_ parents: EpisodeParents) -> some View {
+        if let series = parents.series {
+            parentLink(series, id: parents.seriesID, identifier: "detail.series")
+        }
+        let number = [parents.season, parents.episode].compactMap { $0 }.joined(separator: " – ")
+        if !number.isEmpty {
+            parentLink(number, id: parents.seasonID, identifier: "detail.season")
+        }
+    }
+
+    @ViewBuilder private func parentLink(_ label: String, id: String?, identifier: String) -> some View {
+        if let id, id != item.id {
+            NavigationLink {
+                MediaDetailView(serverId: item.serverId, itemId: id)
+            } label: {
+                HStack(spacing: 5) {
+                    Text(label)
+                    Image(systemName: "chevron.forward").font(.caption.bold()).accessibilityHidden(true)
+                }
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier(identifier)
+        } else {
+            Text(label)
         }
     }
 }
