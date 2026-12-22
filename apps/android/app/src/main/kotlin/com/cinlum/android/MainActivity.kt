@@ -120,7 +120,7 @@ sealed class Page(val title: String) {
         var totalCount by mutableStateOf<Int?>(null)
     }
     class Details(val serverId: String, val itemId: String, val preview: MediaItem? = null,
-                  val explicit: Boolean = true) : Page(preview?.title.orEmpty()) {
+                  val explicit: Boolean = true, val seasonId: String? = null) : Page(preview?.title.orEmpty()) {
         constructor(media: MediaItem, explicit: Boolean = false) :
             this(media.serverId, media.id, media, explicit)
     }
@@ -324,8 +324,9 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                                 }) { MediaList(it, open) }
                                 is Page.Library -> Library(model.engine, current, open)
                                 is Page.Details -> key(current.serverId, current.itemId) {
-                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                        Details(model.engine, current, inset, open)
+                                    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Details(model.engine, current, inset, maxHeight,
+                                            maxWidth < 600.dp && maxHeight > maxWidth, open)
                                     }
                                 }
                                 is Page.Connect -> Connect(model, current)

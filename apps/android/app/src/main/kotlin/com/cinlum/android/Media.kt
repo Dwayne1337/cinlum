@@ -3,6 +3,10 @@ package com.cinlum.android
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.*
@@ -286,7 +290,7 @@ private fun EpisodeLinks(item: MediaItem, preview: MediaItem?, open: (Page) -> U
             if (id.isNullOrBlank() || id == item.id) {
                 Text(label, Modifier.padding(vertical = 12.dp), color = Color.White)
             } else {
-                TextButton({ open(Page.Details(item.serverId, id)) },
+                TextButton({ open(Page.Details(item.serverId, id, seasonId = seasonId.takeIf { id == seriesId })) },
                     colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) { Text("$label ›") }
             }
         }
@@ -294,88 +298,230 @@ private fun EpisodeLinks(item: MediaItem, preview: MediaItem?, open: (Page) -> U
 }
 
 @Composable
-internal fun DetailArtwork(url: String) {
-    var aspect by remember(url) { mutableFloatStateOf(16f / 9f) }
-    Box(Modifier.fillMaxWidth().aspectRatio(aspect).background(Color.Black)) {
-        AsyncImage(url, null, Modifier.matchParentSize(), contentScale = ContentScale.Fit,
-            onSuccess = { state ->
-                val image = state.result.image
-                if (image.width > 0 && image.height > 0) aspect = image.width.toFloat() / image.height
-            })
-        Box(Modifier.matchParentSize().background(Brush.verticalGradient(
-            0f to Color.Black.copy(alpha = 0.38f), 0.2f to Color.Transparent,
-            0.46f to Color.Black.copy(alpha = 0.12f), 0.76f to Color.Black.copy(alpha = 0.7f),
-            1f to Color.Black
-        )))
+internal fun DetailArtwork(url: String, square: Boolean = false, onFailure: () -> Unit = {}) {
+    var aspect by remember(url) { mutableFloatStateOf(if (square) 1f else 16f / 9f) }
+    Box(Modifier.fillMaxWidth().background(Color.Black), contentAlignment = Alignment.TopCenter) {
+        // The parent constrains the height in landscape. Let the width shrink
+        // too so the fade follows the image, including a portrait fallback.
+        Box(Modifier.aspectRatio(aspect).testTag("detail.artwork")) {
+            AsyncImage(url, null, Modifier.matchParentSize(), contentScale = ContentScale.Fit,
+                onSuccess = { state ->
+                    val image = state.result.image
+                    if (image.width > 0 && image.height > 0) aspect = image.width.toFloat() / image.height
+                }, onError = { onFailure() })
+            Box(Modifier.matchParentSize().background(Brush.verticalGradient(
+                0f to Color.Black.copy(alpha = 0.38f), 0.2f to Color.Transparent,
+                0.84f to Color.Transparent, 0.92f to Color.Black.copy(alpha = 0.14f),
+                0.97f to Color.Black.copy(alpha = 0.60f), 1f to Color.Black
+            )))
+        }
+    }
+}
+
+private fun runtime(ms: Long): String {
+    val minutes = maxOf(1, ms / 60_000)
+    return listOfNotNull((minutes / 60).takeIf { it > 0 }?.let { "${it}h" },
+        (minutes % 60).takeIf { it > 0 }?.let { "${it}m" }).joinToString(" ")
+}
+
+@Composable
+internal fun DetailTitle(item: MediaItem, centered: Boolean = false) {
+    val logo = item.clearLogoUrl?.takeIf { item.mediaType == MediaType.SHOW || item.mediaType == MediaType.MOVIE }
+    var ready by remember(logo) { mutableStateOf(false) }
+    val alignment = if (centered) Alignment.Center else Alignment.CenterStart
+    Box(contentAlignment = alignment) {
+        if (logo != null) {
+            AsyncImage(logo, if (ready) item.title else null,
+                Modifier.widthIn(max = 260.dp).heightIn(max = 76.dp),
+                contentScale = ContentScale.Fit, alignment = alignment,
+                onSuccess = { ready = true }, onError = { ready = false })
+        }
+        if (!ready) Text(item.title, style = MaterialTheme.typography.headlineLarge, color = Color.White,
+            textAlign = if (centered) androidx.compose.ui.text.style.TextAlign.Center else androidx.compose.ui.text.style.TextAlign.Start,
+            maxLines = if (centered) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
-private fun DetailBanner(item: MediaItem, preview: MediaItem?, inset: Dp, open: (Page) -> Unit) {
-    val actions = LocalMediaActions.current
-    val art = item.artUrl ?: item.thumbUrl
-    Box(Modifier.fillMaxWidth().background(Color.Black)) {
-        if (art != null) DetailArtwork(art)
-        Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().statusBarsPadding()
-            .padding(start = inset, end = inset, top = if (art == null) 64.dp else 108.dp, bottom = 16.dp)) {
-            if (item.mediaType == MediaType.EPISODE) EpisodeLinks(item, preview, open)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(item.title, Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, color = Color.White)
-                IconButton({ actions.show(item) }) { Icon(Icons.Outlined.MoreVert, "More actions", tint = Color.White) }
+private fun DetailBanner(item: MediaItem, preview: MediaItem?, inset: Dp, height: Dp, square: Boolean,
+                         open: (Page) -> Unit, controls: @Composable () -> Unit) {
+    val images = listOfNotNull(item.squareArtUrl.takeIf { square }, item.artUrl, item.thumbUrl).distinct()
+    var index by remember(images) { mutableIntStateOf(0) }
+    Column(Modifier.fillMaxWidth().background(Color.Black)) {
+        Box(Modifier.fillMaxWidth().heightIn(max = (height - 56.dp).coerceAtLeast(96.dp))) {
+            Spacer(Modifier.statusBarsPadding().height(64.dp))
+            images.getOrNull(index)?.let { url ->
+                key(url) { DetailArtwork(url, url == item.squareArtUrl) { index++ } }
             }
-            val info = listOfNotNull(item.year, item.contentRating, item.durationMs.takeIf { it > 0 }
-                ?.let { android.text.format.DateUtils.formatElapsedTime(it / 1000) },
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = inset).padding(top = 4.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (item.mediaType == MediaType.EPISODE) EpisodeLinks(item, preview, open)
+            DetailTitle(item)
+            val info = listOfNotNull(item.year?.toString(), item.contentRating, item.durationMs.takeIf { it > 0 }?.let(::runtime),
                 item.badges.resolution?.let { if (it.toIntOrNull() != null) "${it}p" else it },
                 when {
                     item.badges.isDolbyVision -> "Dolby Vision"
                     item.badges.isHdr -> "HDR"
                     else -> null
-                }, item.serverName)
-            Text(info.joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                })
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (value in info) {
+                    Text(value, Modifier.background(Color.White.copy(alpha = 0.11f), CircleShape)
+                        .padding(horizontal = 10.dp, vertical = 5.dp), color = Color.White, style = MaterialTheme.typography.labelMedium)
+                }
+                (item.audienceRating ?: item.rating)?.let {
+                    Text("★ %.1f".format(it), Modifier.padding(5.dp), color = Gold, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+            Text((item.genres.take(3) + item.serverName).filter { it.isNotBlank() }.joinToString("  ·  "),
+                style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.72f))
+            controls()
         }
     }
 }
 
 @Composable
-fun Details(engine: CinlumEngine, page: Page.Details, inset: Dp, open: (Page) -> Unit) {
+private fun DetailActions(item: MediaItem, next: MediaItem?, open: (Page) -> Unit) {
+    val actions = LocalMediaActions.current
+    val target = next ?: item.takeIf { it.mediaType.canPlay }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (target != null) {
+            val label = when {
+                next?.parentIndexNumber != null && next.indexNumber != null -> "S${next.parentIndexNumber} E${next.indexNumber}"
+                target.viewOffsetMs > 0 -> "Resume"
+                else -> "Play"
+            }
+            Button({ open(Page.Play(target)) }, Modifier.heightIn(min = 48.dp), shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color.Black)) {
+                Icon(Icons.Outlined.PlayArrow, null)
+                Spacer(Modifier.width(4.dp))
+                Text(label)
+            }
+        }
+        val colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color.White.copy(alpha = 0.11f),
+            contentColor = Color.White)
+        if (item.mediaType.canMarkWatched) {
+            val watched = actions.model.watched(item)
+            FilledIconButton({ actions.model.markWatched(item, !watched) }, enabled = !actions.model.saving, colors = colors) {
+                Icon(Icons.Outlined.CheckCircle, if (watched) "Mark as Unwatched" else "Mark as Watched",
+                    tint = if (watched) Gold else Color.White)
+            }
+        }
+        if (item.mediaType.canPlay && item.mediaType != MediaType.CLIP) {
+            val run = rememberAction()
+            FilledIconButton({ run {
+                val model = actions.model
+                val profile = model.library?.profile?.id ?: return@run
+                nativeCall { model.engine.enqueueDownloadForProfile(profile, item, null) }
+                open(Page.Downloads)
+            } }, colors = colors) { Icon(painterResource(R.drawable.ic_download), "Download") }
+        }
+        FilledIconButton({ open(Page.Tools(item)) }, colors = colors) { Icon(Icons.Outlined.Settings, "Options") }
+        FilledIconButton({ actions.show(item) }, colors = colors) { Icon(Icons.Outlined.MoreVert, "More actions") }
+    }
+}
+
+@Composable
+private fun EpisodeRow(child: MediaItem, open: (Page) -> Unit) {
+    val actions = LocalMediaActions.current
+    val title = child.indexNumber?.let { "E$it · ${child.title}" } ?: child.title
+    Row(Modifier.fillMaxWidth().combinedClickable(onClick = { open(Page.Details(child)) },
+        onLongClickLabel = "More actions", onLongClick = { actions.show(child) }),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.widthIn(max = 364.dp).fillMaxWidth(0.35f).aspectRatio(16f / 9)
+            .clip(cardShape).background(MaterialTheme.colorScheme.surfaceContainer)) {
+            AsyncImage(child.thumbUrl ?: child.artUrl, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+            if (actions.model.watched(child)) {
+                Icon(Icons.Outlined.CheckCircle, "Watched", Modifier.align(Alignment.TopEnd).padding(5.dp)
+                    .size(18.dp).background(Color.Black.copy(alpha = 0.65f), CircleShape), tint = Gold)
+            } else if (child.durationMs > 0 && child.viewOffsetMs > 0) {
+                Box(Modifier.align(Alignment.BottomStart).fillMaxWidth(
+                    (child.viewOffsetMs.toFloat() / child.durationMs).coerceIn(0f, 1f)).height(3.dp).background(Gold))
+            }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (child.durationMs > 0) Text(runtime(child.durationMs), style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            child.summary?.let { Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 2,
+                overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+    }
+}
+
+@Composable
+fun Details(engine: CinlumEngine, page: Page.Details, inset: Dp, height: Dp, square: Boolean, open: (Page) -> Unit) {
     val actions = LocalMediaActions.current
     Load({ engine.getMediaDetail(page.serverId, page.itemId) }) { detail ->
         val item = detail.item
         val padding = Modifier.padding(horizontal = inset)
+        val seasons = remember(detail) {
+            if (item.mediaType == MediaType.SHOW) detail.children.filter { it.mediaType == MediaType.SEASON } else emptyList()
+        }
+        var selection by rememberSaveable(item.serverId, item.id) { mutableStateOf(page.seasonId) }
+        val season = seasons.firstOrNull { it.id == selection }
+            ?: seasons.firstOrNull { it.indexNumber != 0 && !actions.model.watched(it) }
+            ?: seasons.firstOrNull { it.indexNumber != 0 } ?: seasons.firstOrNull()
+        var attempt by remember(season?.id) { mutableIntStateOf(0) }
+        var episodes by remember(season?.id, attempt) { mutableStateOf<List<MediaItem>?>(null) }
+        var error by remember(season?.id, attempt) { mutableStateOf<String?>(null) }
+        LaunchedEffect(season?.serverId, season?.id, attempt) {
+            if (season != null) {
+                try {
+                    val result = nativeCall { engine.getMediaDetail(season.serverId, season.id) }
+                    ensureActive()
+                    episodes = result.children
+                } catch (e: Exception) {
+                    ensureActive()
+                    error = e.userMessage()
+                }
+            }
+        }
+        val children = if (season != null) episodes.orEmpty() else detail.children
+        val playable = children.filter { it.mediaType.canPlay }
+        val next = if (item.mediaType == MediaType.SHOW || item.mediaType == MediaType.SEASON)
+            playable.firstOrNull { !actions.model.watched(it) } ?: playable.firstOrNull() else null
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(14.dp),
             contentPadding = PaddingValues(bottom = 24.dp + LocalVideoInset.current)) {
             fun row(content: @Composable () -> Unit) {
                 item { Box(padding) { content() } }
             }
-            item { DetailBanner(item, page.preview, inset, open) }
-            if (item.mediaType.canPlay) {
+            item {
+                DetailBanner(item, page.preview, inset, height, square, open) { DetailActions(item, next, open) }
+            }
+            items(detail.trackerScores) { Box(padding) { Caption(it.source + " · " + it.value) } }
+            item.summary?.takeIf { it.isNotBlank() }?.let {
+                row { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { Section("Overview"); Synopsis(it) } }
+            }
+            if (season != null) {
                 row {
-                    PrimaryAction(if (item.viewOffsetMs > 0) "Resume" else "Play", icon = Icons.Outlined.PlayArrow) {
-                        open(Page.Play(item))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Section("Episodes")
+                        Spacer(Modifier.weight(1f))
+                        TextButton({ open(Page.Details(season, explicit = true)) }) { Text("Season details ›") }
                     }
                 }
-            }
-            row {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (item.mediaType.canMarkWatched) {
-                        val watched = actions.model.watched(item)
-                        IconToggleButton(watched, { actions.model.markWatched(item, it) }, enabled = !actions.model.saving) {
-                            Icon(Icons.Outlined.CheckCircle, if (watched) "Mark as Unwatched" else "Mark as Watched")
+                item {
+                    val chips = androidx.compose.foundation.lazy.rememberLazyListState(
+                        initialFirstVisibleItemIndex = seasons.indexOf(season).coerceAtLeast(0))
+                    LazyRow(Modifier.testTag("detail.seasons"), state = chips, contentPadding = PaddingValues(horizontal = inset),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(seasons) { option ->
+                            FilterChip(selected = season.id == option.id, onClick = { selection = option.id },
+                                label = { Text(option.title) }, shape = CircleShape,
+                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Gold,
+                                    selectedLabelColor = Color.Black))
                         }
                     }
-                    if (item.mediaType.canPlay && item.mediaType != MediaType.CLIP) {
-                        val run = rememberAction()
-                        OutlinedButton({ run {
-                            val profile = actions.model.library?.profile?.id ?: return@run
-                            nativeCall { engine.enqueueDownloadForProfile(profile, item, null) }
-                            open(Page.Downloads)
-                        } }) { Text("Download") }
-                    }
-                    OutlinedButton({ open(Page.Tools(item)) }) { Text("Options") }
                 }
-            }
-            if (detail.children.any { it.mediaType.canPlay }) row {
-                val playable = detail.children.filter { it.mediaType.canPlay }
+                when {
+                    error != null -> row { Failure(error.orEmpty()) { attempt++ } }
+                    episodes == null -> row { CircularProgressIndicator() }
+                    children.isEmpty() -> row { Caption("No episodes in this season.") }
+                }
+            } else if (item.mediaType == MediaType.SEASON && children.isNotEmpty()) row { Section("Episodes") }
+            if (playable.isNotEmpty() && season == null) row {
                 Row {
                     TextButton({ open(Page.Play(playable.first(), queue = playable.drop(1))) }) { Text("Play all") }
                     TextButton({
@@ -384,21 +530,13 @@ fun Details(engine: CinlumEngine, page: Page.Details, inset: Dp, open: (Page) ->
                     }) { Text("Shuffle") }
                 }
             }
-            if (detail.extras.isNotEmpty()) row { Shelf("Extras", detail.extras, open) }
-            items(detail.trackerScores) { Box(padding) { Caption(it.source + " · " + it.value) } }
-            item.summary?.let { row { Synopsis(it) } }
-            if (detail.children.isNotEmpty()) {
-                when (item.mediaType) {
-                    MediaType.SHOW -> row { Section("Seasons") }
-                    MediaType.SEASON -> row { Section("Episodes") }
-                    else -> Unit
+            items(children) { child ->
+                Box(padding) {
+                    if (child.mediaType == MediaType.EPISODE) EpisodeRow(child, open)
+                    else Entry(child.title, child.subtitle.orEmpty()) { open(Page.Details(child)) }
                 }
             }
-            items(detail.children) { child ->
-                val index = child.indexNumber?.takeIf { child.mediaType == MediaType.EPISODE }
-                val title = if (index != null) "E$index · ${child.title}" else child.title
-                Box(padding) { Entry(title, child.subtitle.orEmpty()) { open(Page.Details(child)) } }
-            }
+            if (detail.extras.isNotEmpty()) row { Shelf("Extras", detail.extras, open) }
             if (detail.directors.isNotEmpty() || detail.cast.isNotEmpty()) row { Section("Cast & Crew") }
             items(detail.directors + detail.cast) { person ->
                 Box(padding) { Entry(person.name, person.role ?: person.kind) { open(Page.Person(person, item.serverId)) } }

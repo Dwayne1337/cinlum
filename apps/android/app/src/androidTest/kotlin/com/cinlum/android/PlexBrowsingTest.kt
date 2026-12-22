@@ -1,6 +1,9 @@
 package com.cinlum.android
 
+import android.graphics.Bitmap
 import android.net.Uri
+import androidx.compose.ui.graphics.toPixelMap
+import java.io.ByteArrayOutputStream
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
@@ -44,7 +47,7 @@ class PlexBrowsingTest {
     @Test fun episodeSynopsisAndBothParentLinks() = withLibrary { model, id ->
         compose.runOnUiThread { model.navigation.add(Page.Details(id, "10")) }
         waitFor("S6 – E10 ›")
-        val list = compose.onNode(hasScrollToIndexAction())
+        val list = compose.onAllNodes(hasScrollToIndexAction()).onFirst()
         list.performScrollToNode(hasText("Read more"))
         compose.onNodeWithText("One. Two!").assertIsDisplayed()
         compose.onNodeWithText("One. Two! Three.").assertDoesNotExist()
@@ -54,8 +57,9 @@ class PlexBrowsingTest {
         list.performScrollToIndex(0)
         compose.onNodeWithText("Dexter ›").performClick()
         waitFor("Dexter")
-        list.performScrollToNode(hasText("Season 6"))
-        compose.onNodeWithText("Season 6").performClick()
+        waitFor("S6 E10")
+        list.performScrollToNode(hasText("Season details ›"))
+        compose.onNodeWithText("Season details ›").performClick()
         waitFor("Season 6")
         list.performScrollToNode(hasText("E10 · A new case"))
         compose.onNodeWithText("E10 · A new case").performClick()
@@ -64,6 +68,33 @@ class PlexBrowsingTest {
         waitFor("Season 6")
         list.performScrollToNode(hasText("E11 · The next case"))
         compose.onNodeWithText("E11 · The next case").assertIsDisplayed()
+    }
+
+    @Test fun showKeepsArtworkClearAndSwitchesEpisodesInline() = withLibrary { model, id ->
+        compose.runOnUiThread { model.navigation.add(Page.Details(id, "1")) }
+        waitFor("Dexter")
+        val artwork = compose.onNodeWithTag("detail.artwork")
+        // The last fifth of the white fixture used to be hidden by the shade.
+        compose.waitUntil(15_000) {
+            val pixels = artwork.captureToImage().toPixelMap()
+            pixels[pixels.width / 2, pixels.height * 4 / 5].green > 0.95f
+        }
+        val image = artwork.fetchSemanticsNode().boundsInRoot
+        assertTrue(compose.onNodeWithText("Dexter").fetchSemanticsNode().boundsInRoot.top >= image.bottom)
+        val pixels = artwork.captureToImage().toPixelMap()
+        assertTrue(pixels[pixels.width / 2, pixels.height - 2].green < 0.2f)
+        waitFor("S6 E10")
+        val list = compose.onAllNodes(hasScrollToIndexAction()).onFirst()
+        list.performScrollToNode(hasTestTag("detail.seasons"))
+        compose.onNodeWithText("Season 6").performScrollTo().assertIsSelected()
+        compose.onNodeWithText("Specials").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Specials").assertIsSelected()
+        list.performScrollToNode(hasText("No episodes in this season."))
+        compose.onNodeWithText("Season 6").performClick()
+        waitFor("S6 E10")
+        list.performScrollToNode(hasText("E10 · A new case"))
+        compose.onNodeWithText("E10 · A new case").assertIsDisplayed()
     }
 
     @Test fun automaticPagingBeyond120AndUnwatchedReset() = withLibrary { model, id ->
@@ -94,7 +125,9 @@ class PlexBrowsingTest {
 private class PlexFixture(private val id: String) : AutoCloseable {
     private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
     val url = "http://127.0.0.1:${listener.localPort}"
-    private val show = """{"ratingKey":"1","type":"show","title":"Dexter","childCount":2}"""
+    private val show = """{"ratingKey":"1","type":"show","title":"Dexter","childCount":2,
+        "year":2006,"rating":8.2,"art":"/library/metadata/1/art/5",
+        "Image":[{"type":"backgroundSquare","url":"/library/metadata/1/squareArt/5"}]}"""
     private val season = """{"ratingKey":"6","type":"season","title":"Season 6","parentRatingKey":"1","index":6,"leafCount":2}"""
     private fun episode(n: Int, title: String) = """{"ratingKey":"$n","type":"episode","title":"$title",
         "grandparentRatingKey":"1","grandparentTitle":"Dexter","parentRatingKey":"6","parentTitle":"Season 6",
@@ -113,6 +146,7 @@ private class PlexFixture(private val id: String) : AutoCloseable {
                 "Directory":[{"title":"All episodes","key":"/library/metadata/1/allLeaves"}],"Metadata":[
                 {"ratingKey":"20","type":"season","title":"Specials","index":0},$season]}}"""
             "/library/metadata/6" -> listOf(season)
+            "/library/metadata/20" -> listOf("""{"ratingKey":"20","type":"season","title":"Specials","index":0,"leafCount":0}""")
             "/library/metadata/10" -> listOf(first)
             "/library/metadata/11" -> listOf(next)
             "/library/metadata/6/children" -> listOf(first, next)
@@ -141,9 +175,17 @@ private class PlexFixture(private val id: String) : AutoCloseable {
                 val target = input.readLine()?.split(" ")?.getOrNull(1) ?: return@use
                 while (!input.readLine().isNullOrEmpty()) Unit
                 // Relative request targets can include ':' in a Plex sort or transcode path.
-                val body = response(Uri.parse(url + target)).toByteArray()
+                val uri = Uri.parse(url + target)
+                val image = uri.path == "/photo/:/transcode"
+                val mime = if (image) "image/png" else "application/json"
+                val body = if (image) {
+                    val square = uri.getQueryParameter("url")?.contains("/squareArt/") == true
+                    val bitmap = Bitmap.createBitmap(320, if (square) 320 else 180, Bitmap.Config.ARGB_8888)
+                    bitmap.eraseColor(android.graphics.Color.WHITE)
+                    ByteArrayOutputStream().apply { bitmap.compress(Bitmap.CompressFormat.PNG, 100, this) }.toByteArray()
+                } else response(uri).toByteArray()
                 val output = it.getOutputStream()
-                output.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                output.write("HTTP/1.1 200 OK\r\nContent-Type: $mime\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray())
                 output.write(body)
             }
         }
