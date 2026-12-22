@@ -65,11 +65,11 @@ that the APK's native libraries match the reviewed source coverage.
 ## Apple media libraries and relinking
 
 iPhone and iPad build against MPVKit's **LGPL** product, not its `-GPL` product,
-at commit `98c3453e252922e3136422da3fbb2e341ed9edc8` (`1.1.0-n9.0.2`).
+at commit `a92e5605ec66108cb9d11ec8e5d9165feba0b255` (`1.1.1`).
 The package includes static frameworks. Its upstream build scripts and patches
 are part of the corresponding-source inputs, together with the actual versions
 of the libraries they compile. FFmpeg's additional Cinlum codec build is pinned
-to commit `946fcce07b6dcd0331c8cc609192aeff5e1924f8` (`n9.0.2`), and its local
+to commit `74e4393595cf2b5857f0da925c4e0dd74ea306e5` (`n9.1`), and its local
 build instructions are in `scripts/apple-codecs.py`. Cinlum enables version 3
 but does not enable FFmpeg's GPL or nonfree build switches.
 

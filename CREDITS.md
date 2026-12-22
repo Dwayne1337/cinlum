@@ -36,8 +36,8 @@ the upstream source history.
 | Project | Used for | Source and license |
 | --- | --- | --- |
 | [mpv / libmpv](https://mpv.io/) | Desktop native video and audio playback | Bundled with desktop installers. See each build’s media notices and corresponding source links |
-| [MPVKit](https://github.com/mpvkit/MPVKit/tree/98c3453e252922e3136422da3fbb2e341ed9edc8) | iPhone/iPad native playback frameworks | Pinned LGPL package; `1.1.0-n9.0.2`, commit `98c3453e252922e3136422da3fbb2e341ed9edc8` |
-| [FFmpeg](https://github.com/FFmpeg/FFmpeg/tree/946fcce07b6dcd0331c8cc609192aeff5e1924f8) | Demuxing, decoding, and media processing | `n9.0.2`; the additional iOS codec build uses LGPLv3 with no GPL components enabled |
+| [MPVKit](https://github.com/mpvkit/MPVKit/tree/a92e5605ec66108cb9d11ec8e5d9165feba0b255) | iPhone/iPad native playback frameworks | Pinned LGPL package; `1.1.1`, commit `a92e5605ec66108cb9d11ec8e5d9165feba0b255` |
+| [FFmpeg](https://github.com/FFmpeg/FFmpeg/tree/74e4393595cf2b5857f0da925c4e0dd74ea306e5) | Demuxing, decoding, and media processing | `n9.1`; the additional iOS codec build uses LGPLv3 with no GPL components enabled |
 | [dav1d](https://code.videolan.org/videolan/dav1d) and MPVKit's native dependencies | AV1 decoding and the rendering/subtitle stack | Framework checksums and pinned build recipes are recorded under `licenses/apple`; Apple binary publication awaits complete source verification |
 | [AndroidX Media3 / ExoPlayer](https://github.com/androidx/media) | Android playback | Apache-2.0 |
 | [AVFoundation / AVKit](https://developer.apple.com/av-foundation/) | Apple compatibility streams and TV playback | Apple platform frameworks, not redistributed as Cinlum source |
@@ -1167,14 +1167,14 @@ framework source and relink inputs have been verified.**
 | MoltenVK | 1.4.2 | [Pinned recipe](https://github.com/mpvkit/moltenvk-build/tree/e28ea272b73573ef02d256c8abd067f47d925103) |
 | Libshaderc_combined | 2025.5.0 | [Pinned recipe](https://github.com/mpvkit/libshaderc-build/tree/ed375d782f39ea47d218bbf6bd4ef8ab9081a9d8) |
 | lcms2 | 2.17.0 | [Pinned recipe](https://github.com/mpvkit/lcms2-build/tree/9ffcc2ea5588d9f9bc32ed9350d2a6f7394a19c8) |
-| Libplacebo | 7.360.1 | [Pinned recipe](https://github.com/mpvkit/libplacebo-build/tree/2e695206593508ce3429ab0807d1962d39a6fc9b) |
+| Libplacebo | 7.387.0 | [Pinned recipe](https://github.com/mpvkit/libplacebo-build/tree/2f22551f61c57ec117b020c545127739939c5f6b) |
 | Libdav1d | 1.5.3 | [Pinned recipe](https://github.com/mpvkit/libdav1d-build/tree/d8e86b1c168a8b142e3d2f4787ad8d3b67255cf8) |
-| Libavcodec | 1.1.0-n9.0.2 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/98c3453e252922e3136422da3fbb2e341ed9edc8) |
-| Libavdevice | 1.1.0-n9.0.2 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/98c3453e252922e3136422da3fbb2e341ed9edc8) |
-| Libavformat | 1.1.0-n9.0.2 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/98c3453e252922e3136422da3fbb2e341ed9edc8) |
-| Libavfilter | 1.1.0-n9.0.2 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/98c3453e252922e3136422da3fbb2e341ed9edc8) |
-| Libavutil | 1.1.0-n9.0.2 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/98c3453e252922e3136422da3fbb2e341ed9edc8) |
-| Libswresample | 1.1.0-n9.0.2 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/98c3453e252922e3136422da3fbb2e341ed9edc8) |
-| Libswscale | 1.1.0-n9.0.2 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/98c3453e252922e3136422da3fbb2e341ed9edc8) |
+| Libavcodec | 1.1.1 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/a92e5605ec66108cb9d11ec8e5d9165feba0b255) |
+| Libavdevice | 1.1.1 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/a92e5605ec66108cb9d11ec8e5d9165feba0b255) |
+| Libavformat | 1.1.1 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/a92e5605ec66108cb9d11ec8e5d9165feba0b255) |
+| Libavfilter | 1.1.1 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/a92e5605ec66108cb9d11ec8e5d9165feba0b255) |
+| Libavutil | 1.1.1 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/a92e5605ec66108cb9d11ec8e5d9165feba0b255) |
+| Libswresample | 1.1.1 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/a92e5605ec66108cb9d11ec8e5d9165feba0b255) |
+| Libswscale | 1.1.1 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/a92e5605ec66108cb9d11ec8e5d9165feba0b255) |
 | Libuchardet | 0.0.8 | [Pinned recipe](https://github.com/mpvkit/libuchardet-build/tree/e6e7f8bf87f35b8919cc32b51575843402aeb479) |
-| Libmpv | 1.1.0-n9.0.2 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/98c3453e252922e3136422da3fbb2e341ed9edc8) |
+| Libmpv | 1.1.1 | [Pinned recipe](https://github.com/mpvkit/MPVKit/tree/a92e5605ec66108cb9d11ec8e5d9165feba0b255) |

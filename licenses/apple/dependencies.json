@@ -1,7 +1,7 @@
 {
   "format_version": 1,
-  "mpvkit_revision": "98c3453e252922e3136422da3fbb2e341ed9edc8",
-  "ffmpeg_revision": "946fcce07b6dcd0331c8cc609192aeff5e1924f8",
+  "mpvkit_revision": "a92e5605ec66108cb9d11ec8e5d9165feba0b255",
+  "ffmpeg_revision": "74e4393595cf2b5857f0da925c4e0dd74ea306e5",
   "source_scope": "Pinned MPVKit package and immutable upstream build-recipe revisions. Not a complete corresponding-source certification for prebuilt frameworks.",
   "publication_policy": "Cinlum GitHub Releases do not publish iOS/tvOS binaries until all framework sources and relink inputs have been verified. CI compiles and tests Apple targets.",
   "files": [
@@ -15,7 +15,7 @@
     },
     {
       "path": "licenses/apple/FFmpeg-LICENSE.md",
-      "sha256": "2e1d16c72fd74e12063776371da757322f8b77589386532f4fd8634bde7de1af"
+      "sha256": "e6dc72d5665a1ebd6dcc841de59278dad4ca77ecc47b03f1064a55c3e9ea8bb8"
     },
     {
       "path": "licenses/apple/MPVKit-LGPL-3.0.txt",
@@ -23,7 +23,7 @@
     },
     {
       "path": "licenses/apple/MPVKit-Package.swift",
-      "sha256": "58c3991fc0f8dd668da6aaeab3fd2e10aa386c8f1dae527b0997e90833e046c0"
+      "sha256": "8742ef2e742a96f8bcc46838e17be81ef709f8cc89381d3d324cbd7bf010d0da"
     }
   ],
   "frameworks": [
@@ -182,12 +182,12 @@
     },
     {
       "framework": "Libplacebo",
-      "artifact_url": "https://github.com/mpvkit/libplacebo-build/releases/download/7.360.1/Libplacebo.xcframework.zip",
-      "artifact_sha256": "2fa3d54cb81f302d6f11c7b2f509af30944381c3b11ee9d35096eb4637a6e2dd",
+      "artifact_url": "https://github.com/mpvkit/libplacebo-build/releases/download/7.387.0/Libplacebo.xcframework.zip",
+      "artifact_sha256": "91ac15e77a4c26e69234c0f5e6c727a900c157fdcb62504eb8ec2f800dde627f",
       "build_repository": "https://github.com/mpvkit/libplacebo-build",
-      "build_release": "7.360.1",
-      "build_revision": "2e695206593508ce3429ab0807d1962d39a6fc9b",
-      "build_source": "https://github.com/mpvkit/libplacebo-build/tree/2e695206593508ce3429ab0807d1962d39a6fc9b"
+      "build_release": "7.387.0",
+      "build_revision": "2f22551f61c57ec117b020c545127739939c5f6b",
+      "build_source": "https://github.com/mpvkit/libplacebo-build/tree/2f22551f61c57ec117b020c545127739939c5f6b"
     },
     {
       "framework": "Libdav1d",
@@ -200,66 +200,66 @@
     },
     {
       "framework": "Libavcodec",
-      "artifact_url": "https://github.com/mpvkit/MPVKit/releases/download/1.1.0-n9.0.2/Libavcodec.xcframework.zip",
-      "artifact_sha256": "d516e904490c711c2875dd238d7d8d9f4f46e335829cb8ee7e0e1623e952e372",
+      "artifact_url": "https://github.com/mpvkit/MPVKit/releases/download/1.1.1/Libavcodec.xcframework.zip",
+      "artifact_sha256": "e597b100ea857e45dacad62672009a6370b0964ce1c39d0af79863708934b985",
       "build_repository": "https://github.com/mpvkit/MPVKit",
-      "build_release": "1.1.0-n9.0.2",
-      "build_revision": "98c3453e252922e3136422da3fbb2e341ed9edc8",
-      "build_source": "https://github.com/mpvkit/MPVKit/tree/98c3453e252922e3136422da3fbb2e341ed9edc8"
+      "build_release": "1.1.1",
+      "build_revision": "a92e5605ec66108cb9d11ec8e5d9165feba0b255",
+      "build_source": "https://github.com/mpvkit/MPVKit/tree/a92e5605ec66108cb9d11ec8e5d9165feba0b255"
     },
     {
       "framework": "Libavdevice",
-      "artifact_url": "https://github.com/mpvkit/MPVKit/releases/download/1.1.0-n9.0.2/Libavdevice.xcframework.zip",
-      "artifact_sha256": "f29bde9d8f788337996f8b2759645a6e22e9056e4bc1e3494458193405f50a5d",
+      "artifact_url": "https://github.com/mpvkit/MPVKit/releases/download/1.1.1/Libavdevice.xcframework.zip",
+      "artifact_sha256": "dacf84b1f6f7254ed73913b7d5db6f4ee6bfae3a8f6b0c49480cd76db47749eb",
       "build_repository": "https://github.com/mpvkit/MPVKit",
-      "build_release": "1.1.0-n9.0.2",
-      "build_revision": "98c3453e252922e3136422da3fbb2e341ed9edc8",
-      "build_source": "https://github.com/mpvkit/MPVKit/tree/98c3453e252922e3136422da3fbb2e341ed9edc8"
+      "build_release": "1.1.1",
+      "build_revision": "a92e5605ec66108cb9d11ec8e5d9165feba0b255",
+      "build_source": "https://github.com/mpvkit/MPVKit/tree/a92e5605ec66108cb9d11ec8e5d9165feba0b255"
     },
     {
       "framework": "Libavformat",
-      "artifact_url": "https://github.com/mpvkit/MPVKit/releases/download/1.1.0-n9.0.2/Libavformat.xcframework.zip",
-      "artifact_sha256": "0a840424d7a2d971687d6e96d995e21420cce1b27dae74687ff4f5f31dc36e73",
+      "artifact_url": "https://github.com/mpvkit/MPVKit/releases/download/1.1.1/Libavformat.xcframework.zip",
+      "artifact_sha256": "1cfb7753d4b22a6e16ad25e575a3ad1d6c8198bd853d5b91e41e356bd35551f9",
       "build_repository": "https://github.com/mpvkit/MPVKit",
-      "build_release": "1.1.0-n9.0.2",
-      "build_revision": "98c3453e252922e3136422da3fbb2e341ed9edc8",
-      "build_source": "https://github.com/mpvkit/MPVKit/tree/98c3453e252922e3136422da3fbb2e341ed9edc8"
+      "build_release": "1.1.1",
+      "build_revision": "a92e5605ec66108cb9d11ec8e5d9165feba0b255",
+      "build_source": "https://github.com/mpvkit/MPVKit/tree/a92e5605ec66108cb9d11ec8e5d9165feba0b255"
     },
     {
       "framework": "Libavfilter",
-      "artifact_url": "https://github.com/mpvkit/MPVKit/releases/download/1.1.0-n9.0.2/Libavfilter.xcframework.zip",
-      "artifact_sha256": "e764dc3b3d36abb26d6d0ae2f0c6a1de0b80a453f3ca4bf2bb6596c0f6464b19",
+      "artifact_url": "https://github.com/mpvkit/MPVKit/releases/download/1.1.1/Libavfilter.xcframework.zip",
+      "artifact_sha256": "aebc37aa113344c4f153614e6f54ca605343b936f56dde4caaa4179be21a5091",
       "build_repository": "https://github.com/mpvkit/MPVKit",
-      "build_release": "1.1.0-n9.0.2",
-      "build_revision": "98c3453e252922e3136422da3fbb2e341ed9edc8",
-      "build_source": "https://github.com/mpvkit/MPVKit/tree/98c3453e252922e3136422da3fbb2e341ed9edc8"
+      "build_release": "1.1.1",
+      "build_revision": "a92e5605ec66108cb9d11ec8e5d9165feba0b255",
+      "build_source": "https://github.com/mpvkit/MPVKit/tree/a92e5605ec66108cb9d11ec8e5d9165feba0b255"
     },
     {
       "framework": "Libavutil",
-      "artifact_url": "https://github.com/mpvkit/MPVKit/releases/download/1.1.0-n9.0.2/Libavutil.xcframework.zip",
-      "artifact_sha256": "0ca518d2a3eab22763310d8bcdc977494ddb3daf3dc3b73a2ed84c5eefc13f75",
+      "artifact_url": "https://github.com/mpvkit/MPVKit/releases/download/1.1.1/Libavutil.xcframework.zip",
+      "artifact_sha256": "116a9a04bd6b5ff806bf81bfbf9522d9574a22fe734f79b9091afc1ae3c41e36",
       "build_repository": "https://github.com/mpvkit/MPVKit",
-      "build_release": "1.1.0-n9.0.2",
-      "build_revision": "98c3453e252922e3136422da3fbb2e341ed9edc8",
-      "build_source": "https://github.com/mpvkit/MPVKit/tree/98c3453e252922e3136422da3fbb2e341ed9edc8"
+      "build_release": "1.1.1",
+      "build_revision": "a92e5605ec66108cb9d11ec8e5d9165feba0b255",
+      "build_source": "https://github.com/mpvkit/MPVKit/tree/a92e5605ec66108cb9d11ec8e5d9165feba0b255"
     },
     {
       "framework": "Libswresample",
-      "artifact_url": "https://github.com/mpvkit/MPVKit/releases/download/1.1.0-n9.0.2/Libswresample.xcframework.zip",
-      "artifact_sha256": "49edabb3c2e7fb97e6458f2e6a2fea66ab567b55258141e598fecfcd29cd9eeb",
+      "artifact_url": "https://github.com/mpvkit/MPVKit/releases/download/1.1.1/Libswresample.xcframework.zip",
+      "artifact_sha256": "5bce241b231e006c31abb3023082b7b7474f8201bb126dfa93fc929ddf3aaef4",
       "build_repository": "https://github.com/mpvkit/MPVKit",
-      "build_release": "1.1.0-n9.0.2",
-      "build_revision": "98c3453e252922e3136422da3fbb2e341ed9edc8",
-      "build_source": "https://github.com/mpvkit/MPVKit/tree/98c3453e252922e3136422da3fbb2e341ed9edc8"
+      "build_release": "1.1.1",
+      "build_revision": "a92e5605ec66108cb9d11ec8e5d9165feba0b255",
+      "build_source": "https://github.com/mpvkit/MPVKit/tree/a92e5605ec66108cb9d11ec8e5d9165feba0b255"
     },
     {
       "framework": "Libswscale",
-      "artifact_url": "https://github.com/mpvkit/MPVKit/releases/download/1.1.0-n9.0.2/Libswscale.xcframework.zip",
-      "artifact_sha256": "5aebc8107219d518d8e89f0af97365ff9758f91b3096a7d5c1a16e092745de39",
+      "artifact_url": "https://github.com/mpvkit/MPVKit/releases/download/1.1.1/Libswscale.xcframework.zip",
+      "artifact_sha256": "d81d4604a1020d4748e348d5316b4ab94efa04dced90a20fdd82a31ec99cd197",
       "build_repository": "https://github.com/mpvkit/MPVKit",
-      "build_release": "1.1.0-n9.0.2",
-      "build_revision": "98c3453e252922e3136422da3fbb2e341ed9edc8",
-      "build_source": "https://github.com/mpvkit/MPVKit/tree/98c3453e252922e3136422da3fbb2e341ed9edc8"
+      "build_release": "1.1.1",
+      "build_revision": "a92e5605ec66108cb9d11ec8e5d9165feba0b255",
+      "build_source": "https://github.com/mpvkit/MPVKit/tree/a92e5605ec66108cb9d11ec8e5d9165feba0b255"
     },
     {
       "framework": "Libuchardet",
@@ -272,12 +272,12 @@
     },
     {
       "framework": "Libmpv",
-      "artifact_url": "https://github.com/mpvkit/MPVKit/releases/download/1.1.0-n9.0.2/Libmpv.xcframework.zip",
-      "artifact_sha256": "1d8651bebfe467bd5408751647de692cdacb1d19ba825e11785d770bc88c3225",
+      "artifact_url": "https://github.com/mpvkit/MPVKit/releases/download/1.1.1/Libmpv.xcframework.zip",
+      "artifact_sha256": "260b538f948e077afc1516b44ae3a4849651ceb4ee501392c54108b748398305",
       "build_repository": "https://github.com/mpvkit/MPVKit",
-      "build_release": "1.1.0-n9.0.2",
-      "build_revision": "98c3453e252922e3136422da3fbb2e341ed9edc8",
-      "build_source": "https://github.com/mpvkit/MPVKit/tree/98c3453e252922e3136422da3fbb2e341ed9edc8"
+      "build_release": "1.1.1",
+      "build_revision": "a92e5605ec66108cb9d11ec8e5d9165feba0b255",
+      "build_source": "https://github.com/mpvkit/MPVKit/tree/a92e5605ec66108cb9d11ec8e5d9165feba0b255"
     }
   ]
 }
