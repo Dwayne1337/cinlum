@@ -127,8 +127,13 @@ private fun LibraryGrid(engine: CinlumEngine, page: Page.Library, open: (Page) -
         if (!nearEnd || !more || error != null) return@LaunchedEffect
         val query = page.query.copy(offset = media.size, limit = PAGE_SIZE)
         try {
-            val response = nativeCall { engine.getLibraryPage(query) }
+            val response = withTimeoutOrNull(20_000L) { nativeCall { engine.getLibraryPage(query) } }
             ensureActive()
+            if (response == null) {
+                error = "The library took too long to respond. Try again."
+                return@LaunchedEffect
+            }
+            page.totalCount = response.totalCount ?: page.totalCount
             page.more = response.hasMore(media.size)
             page.media = media + response.items
         } catch (e: Exception) {
@@ -263,12 +268,13 @@ private fun LibraryFilters(engine: CinlumEngine, page: Page.Library, open: (Page
     fun apply(query: LibraryQuery) {
         if (query == q) return
         page.media = emptyList()
+        page.totalCount = null
         page.more = true
         page.query = query
     }
     Column {
         val run = rememberAction()
-        Caption(page.section.serverName)
+        Caption(listOfNotNull(page.section.serverName, page.totalCount?.let { "$it titles" }).joinToString(" · "))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             item { FilterChip(expanded, { expanded = !expanded }, { Text("Filters") }) }
             item { FilterChip(q.unwatchedOnly, { apply(q.copy(unwatchedOnly = !q.unwatchedOnly)) }, { Text("Unwatched") }) }

@@ -185,7 +185,7 @@ internal class PlaybackProgress(
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-fun Playback(model: LibraryModel, page: Page.Play, mini: Boolean, back: () -> Unit, resize: () -> Unit) {
+fun Playback(model: LibraryModel, page: Page.Play, mini: Boolean, inPiP: Boolean, back: () -> Unit, resize: () -> Unit) {
     val item = page.media
     var attempt by remember { mutableIntStateOf(0) }
     key(attempt) {
@@ -194,8 +194,8 @@ fun Playback(model: LibraryModel, page: Page.Play, mini: Boolean, back: () -> Un
                 val resolved = model.engine.preparePlayback(item.serverId, item.id, null,
                     model.settings?.transcodeQuality ?: TranscodeQuality.ORIGINAL)
                 requireNotNull(resolved.detail).item.also { check(it.mediaType == MediaType.EPISODE) }
-            }) { episode -> PlayerScreen(model, page, episode, mini, resize, back, retry = { attempt++ }) }
-        } else PlayerScreen(model, page, item, mini, resize, back, retry = { attempt++ })
+            }) { episode -> PlayerScreen(model, page, episode, mini, inPiP, resize, back, retry = { attempt++ }) }
+        } else PlayerScreen(model, page, item, mini, inPiP, resize, back, retry = { attempt++ })
     }
 }
 
@@ -258,12 +258,8 @@ private fun AutomaticPictureInPicture(activity: ComponentActivity?, player: Play
     }
 }
 
-@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-private fun PlayerScreen(
-    model: LibraryModel, page: Page.Play, item: MediaItem, mini: Boolean, resize: () -> Unit,
-    back: () -> Unit, retry: () -> Unit
-) {
+internal fun rememberPictureInPictureMode(): Boolean {
     val activity = LocalActivity.current as? ComponentActivity
     var inPiP by remember(activity) { mutableStateOf(activity?.isInPictureInPictureMode == true) }
     DisposableEffect(activity) {
@@ -271,6 +267,16 @@ private fun PlayerScreen(
         activity?.addOnPictureInPictureModeChangedListener(listener)
         onDispose { activity?.removeOnPictureInPictureModeChangedListener(listener) }
     }
+    return inPiP
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+private fun PlayerScreen(
+    model: LibraryModel, page: Page.Play, item: MediaItem, mini: Boolean, inPiP: Boolean, resize: () -> Unit,
+    back: () -> Unit, retry: () -> Unit
+) {
+    val activity = LocalActivity.current as? ComponentActivity
     var showBack by remember { mutableStateOf(true) }
     val defaults = model.settings?.playbackDefaults
     val isMusic = item.mediaType == MediaType.TRACK

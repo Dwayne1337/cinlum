@@ -97,6 +97,7 @@ sealed class Page(val title: String) {
             false, null, null, null, folder != null || section.kind == LibraryKind.HOME_VIDEOS, folder?.id, 0, 60))
         var media by mutableStateOf(emptyList<MediaItem>())
         var more by mutableStateOf(true)
+        var totalCount by mutableStateOf<Int?>(null)
     }
     class Details(val media: MediaItem, val explicit: Boolean = false) : Page(media.title)
     class Play(val media: MediaItem, val version: String? = null, val download: DownloadItem? = null,
@@ -170,6 +171,7 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
     }
     val video = current as? Page.Play ?: model.minimizedVideo
     val mini = current !is Page.Play && video != null
+    val inPiP = rememberPictureInPictureMode()
     var actions by remember { mutableStateOf<MediaItem?>(null) }
     actions?.let { MediaActions(it, model, state, open) { actions = null } }
     val cardActions = remember(model) { CardActions(model) { if (!model.saving) actions = it } }
@@ -291,11 +293,12 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                 if (!mini) model.minimizedVideo = null
                 model.music.stop()
             }
-            val bounds = if (mini) Modifier.align(Alignment.BottomEnd)
+            // The system PiP window already provides the thumbnail bounds.
+            val bounds = if (mini && !inPiP) Modifier.align(Alignment.BottomEnd)
                 .padding(end = 12.dp, bottom = if (wide || current != null) 16.dp else 84.dp)
                 .width(224.dp).aspectRatio(16f / 9).clip(cardShape) else Modifier.fillMaxSize()
             Box(bounds) {
-                Playback(model, video, mini, back = {
+                Playback(model, video, mini, inPiP, back = {
                     if (mini) {
                         model.minimizedVideo = null
                         model.reload()

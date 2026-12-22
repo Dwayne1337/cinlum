@@ -53,7 +53,7 @@ fun Watchlist(model: LibraryModel, open: (Page) -> Unit) {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Caption("${titles.size} saved · Plex")
+                        Caption("${visible.size} of ${titles.size} saved · Plex")
                         Spacer(Modifier.weight(1f))
                         TextButton({ refresh++ }) { Text("Refresh") }
                     }
