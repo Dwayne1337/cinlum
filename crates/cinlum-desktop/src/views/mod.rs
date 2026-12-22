@@ -212,6 +212,12 @@ fn caption_reserves_one_row_and_fullscreen_restores_the_viewport() {
 pub fn windows_titlebar(window: &gpui::Window, p: Palette, show_sidebar: bool) -> impl IntoElement {
     use gpui::WindowControlArea::{Close, Drag, Max, Min};
 
+    let light = p.is_light();
+    let (background, foreground, hover) = if light {
+        (0xffffff, 0x000000, 0xe5e5e5)
+    } else {
+        (0x000000, 0xffffff, 0x292929)
+    };
     let maximize = if window.is_maximized() {
         "\u{e923}"
     } else {
@@ -223,8 +229,8 @@ pub fn windows_titlebar(window: &gpui::Window, p: Palette, show_sidebar: bool) -
         .h(px(WINDOWS_TITLEBAR_HEIGHT))
         .flex_none()
         .flex()
-        .bg(rgb(0x000000))
-        .text_color(rgb(0xffffff))
+        .bg(rgb(background))
+        .text_color(rgb(foreground))
         .font_family("Segoe MDL2 Assets")
         .text_size(px(10.0))
         .child(
@@ -232,7 +238,7 @@ pub fn windows_titlebar(window: &gpui::Window, p: Palette, show_sidebar: bool) -
                 .flex_1()
                 .h_full()
                 .window_control_area(Drag)
-                .when(show_sidebar, |drag| {
+                .when(show_sidebar && !light, |drag| {
                     drag.child(
                         div()
                             .w(px(crate::theme::SIDEBAR_WIDTH))
@@ -245,12 +251,12 @@ pub fn windows_titlebar(window: &gpui::Window, p: Palette, show_sidebar: bool) -
         )
         .children(
             [
-                ("window-minimize", Min, "\u{e921}", 0x292929),
-                ("window-maximize", Max, maximize, 0x292929),
-                ("window-close", Close, "\u{e8bb}", 0xc42b1c),
+                ("window-minimize", Min, "\u{e921}", hover, foreground),
+                ("window-maximize", Max, maximize, hover, foreground),
+                ("window-close", Close, "\u{e8bb}", 0xc42b1c, 0xffffff),
             ]
             .into_iter()
-            .map(|(id, area, glyph, hover)| {
+            .map(|(id, area, glyph, hover_bg, hover_fg)| {
                 div()
                     .id(id)
                     .w(px(46.0))
@@ -259,7 +265,7 @@ pub fn windows_titlebar(window: &gpui::Window, p: Palette, show_sidebar: bool) -
                     .flex()
                     .items_center()
                     .justify_center()
-                    .hover(move |style| style.bg(rgb(hover)))
+                    .hover(move |s| s.bg(rgb(hover_bg)).text_color(rgb(hover_fg)))
                     .child(glyph)
             }),
         )
