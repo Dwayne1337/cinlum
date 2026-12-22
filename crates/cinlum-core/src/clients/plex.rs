@@ -5884,7 +5884,12 @@ mod detail_loading_tests {
                         .unwrap()
                         .to_string(),
                 );
-                let body = r#"{"MediaContainer":{"Metadata":[{"ratingKey":"42","type":"episode","title":"First Blood","grandparentTitle":"Dexter","parentIndex":5,"index":5,"Role":[{"id":1,"tag":"Michael C. Hall","role":"Dexter Morgan","thumb":"https://images.example.test/hall.jpg"}]}]}}"#;
+                let body = r#"{"MediaContainer":{"Metadata":[{
+                    "ratingKey":"42","type":"episode","title":"First Blood",
+                    "grandparentTitle":"Dexter","grandparentRatingKey":"12",
+                    "parentRatingKey":"35","parentIndex":5,"index":5,
+                    "Role":[{"id":1,"tag":"Michael C. Hall","role":"Dexter Morgan","thumb":"https://images.example.test/hall.jpg"}]
+                }]}}"#;
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
@@ -5932,13 +5937,18 @@ mod detail_loading_tests {
         assert!(!subtitle_url.contains("photo/:/transcode"));
         let overview = client.get_overview(&server, "42").await.unwrap();
         assert_eq!(overview.item.title, "First Blood");
+        assert_eq!(overview.item.grandparent_title.as_deref(), Some("Dexter"));
+        assert_eq!(overview.item.grandparent_id.as_deref(), Some("12"));
+        assert_eq!(overview.item.parent_id.as_deref(), Some("35"));
         assert_eq!(overview.item.parent_index_number, Some(5));
         assert_eq!(overview.item.index_number, Some(5));
         assert_eq!(
             overview.cast[0].thumb_url.as_deref(),
             Some("https://images.example.test/hall.jpg")
         );
-        client.get_detail(&server, "42").await.unwrap();
+        let detail = client.get_detail(&server, "42").await.unwrap();
+        assert_eq!(detail.item.grandparent_id, overview.item.grandparent_id);
+        assert_eq!(detail.item.parent_id, overview.item.parent_id);
         let paths = fixture.await.unwrap();
         assert!(!paths[0].contains("includeRelated"));
         assert!(!paths[0].contains("includeExtras"));
