@@ -1,6 +1,14 @@
 package com.cinlum.android
 
 import android.os.Bundle
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
 import androidx.activity.ComponentActivity
 import androidx.core.view.WindowCompat
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -181,18 +189,37 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
         val wide = maxWidth >= 760.dp && maxHeight >= 600.dp
         val compact = maxHeight < 500.dp
         val inset = if (wide) 28.dp else 20.dp
+        var collapsed by remember(model.tab, current, wide, compact) { mutableStateOf(false) }
+        val threshold = with(LocalDensity.current) { 28.dp.toPx() }
+        val scroll = remember(model.tab, current, wide, compact, threshold) {
+            object : NestedScrollConnection {
+                private var travel = 0f
+                override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                    if (source == NestedScrollSource.UserInput && consumed.y != 0f) {
+                        if (travel * consumed.y < 0f) travel = 0f
+                        travel += consumed.y
+                        if (kotlin.math.abs(travel) >= threshold) {
+                            collapsed = travel < 0f
+                            travel = 0f
+                        }
+                    }
+                    return Offset.Zero
+                }
+            }
+        }
         if (current !is Page.Play) Row {
             if (wide) {
                 PermanentDrawerSheet(Modifier.width(214.dp), windowInsets = WindowInsets(0)) {
                     Text("Cinlum", Modifier.padding(24.dp), style = MaterialTheme.typography.headlineMedium)
-                    Tab.entries.forEach { tab ->
-                        NavigationDrawerItem(shape = cardShape,
-                            label = { Text(tab.title) }, icon = { Icon(tab.icon, null) },
-                            selected = model.tab == tab, onClick = { select(tab) },
-                            modifier = Modifier.padding(horizontal = 10.dp)
-                        )
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                        Tab.entries.forEach { tab ->
+                            NavigationDrawerItem(shape = cardShape,
+                                label = { Text(tab.title) }, icon = { Icon(tab.icon, null) },
+                                selected = model.tab == tab, onClick = { select(tab) },
+                                modifier = Modifier.padding(horizontal = 10.dp)
+                            )
+                        }
                     }
-                    Spacer(Modifier.weight(1f))
                     TextButton(onClick = { open(Page.Profiles) }, modifier = Modifier.padding(12.dp)) {
                         Icon(Icons.Default.Person, null)
                         Spacer(Modifier.width(8.dp))
@@ -233,7 +260,7 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                 model.saveError?.let { Text(it, Modifier.padding(horizontal = inset), color = MaterialTheme.colorScheme.error) }
                 if (model.refreshing || model.saving) LinearProgressIndicator(Modifier.fillMaxWidth())
                 model.error?.let { Failure(it) { model.reload() } }
-                Box(Modifier.weight(1f).padding(horizontal = inset).fillMaxWidth()) {
+                Box(Modifier.weight(1f).padding(horizontal = inset).fillMaxWidth().nestedScroll(scroll)) {
                     saved.SaveableStateProvider(if (current == null) model.tab.name else nav.size) {
                         CompositionLocalProvider(LocalMediaActions provides cardActions) {
                             when (current) {
@@ -284,7 +311,10 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                 }
                 MiniPlayer(model.music) { if (current != Page.Music) open(Page.Music) }
                 if (!wide && current == null) {
-                    PhoneTabs(model.tab, compact, select, Modifier.align(Alignment.CenterHorizontally))
+                    PhoneTabs(model.tab, compact, collapsed, { tab ->
+                        collapsed = false
+                        select(tab)
+                    }, Modifier.align(Alignment.CenterHorizontally))
                 }
             }
         }
@@ -299,7 +329,7 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
             val bounds = if (mini && !inPiP) Modifier.align(Alignment.BottomEnd)
                 .padding(end = 12.dp, bottom = if (wide || current != null) 16.dp else 84.dp)
                 .width(224.dp).aspectRatio(16f / 9).clip(cardShape) else Modifier.fillMaxSize()
-            Box(bounds) {
+            Box(bounds.background(Color.Black)) {
                 Playback(model, video, mini, inPiP, back = {
                     if (mini) {
                         model.minimizedVideo = null
@@ -320,14 +350,15 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
 }
 
 @Composable
-private fun PhoneTabs(selected: Tab, compact: Boolean, select: (Tab) -> Unit, modifier: Modifier) {
+private fun PhoneTabs(selected: Tab, compact: Boolean, collapsed: Boolean, select: (Tab) -> Unit, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
     val glass = Brush.verticalGradient(listOf(
         colors.surfaceContainerHigh.copy(alpha = 0.96f),
         colors.surface.copy(alpha = 0.86f)
     ))
     Row(modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-        .widthIn(max = if (compact) 480.dp else 400.dp).fillMaxWidth()
+        .animateContentSize()
+        .widthIn(max = if (collapsed) 272.dp else if (compact) 480.dp else 400.dp).fillMaxWidth()
         .shadow(8.dp, CircleShape).background(glass, CircleShape)
         .border(1.dp, colors.onSurface.copy(alpha = 0.11f), CircleShape)
         .padding(4.dp).selectableGroup()) {
@@ -342,7 +373,11 @@ private fun PhoneTabs(selected: Tab, compact: Boolean, select: (Tab) -> Unit, mo
                 Text(tab.title, style = MaterialTheme.typography.labelMedium, color = tint,
                     textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (compact) {
+            if (collapsed) {
+                Box(cell.heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
+                    Icon(tab.icon, tab.title, Modifier.size(21.dp), tint = tint)
+                }
+            } else if (compact) {
                 Row(cell.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally)) { label() }
             } else {

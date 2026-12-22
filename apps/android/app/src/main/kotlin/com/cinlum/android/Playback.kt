@@ -457,7 +457,7 @@ private fun PlayerScreen(
                 }, update = {
                     it.video.useController = !inPiP && !mini
                     it.video.keepScreenOn = keepPlayerScreenOn(isMusic, inPiP)
-                    it.render(fit, zoom)
+                    if (mini || inPiP) it.render(VideoFit.FIT, 1f) else it.render(fit, zoom)
                 }, modifier = Modifier.fillMaxSize())
                 if (mini && !inPiP) {
                     Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = 0.6f)),
@@ -501,13 +501,13 @@ private fun PlayerScreen(
                         }
                     }
                 }
-                if (!inPiP && !isMusic) zoomText?.let { label ->
+                if (!mini && !inPiP && !isMusic) zoomText?.let { label ->
                     Text(label, Modifier.align(Alignment.TopCenter).padding(top = 72.dp)
                         .background(Color(0xFF202020), cardShape).padding(horizontal = 16.dp, vertical = 8.dp),
                         color = Color.White, style = MaterialTheme.typography.labelLarge)
                 }
                 if (!mini && !inPiP) PlaybackOverlay(model, page, session, player, controls, showBack)
-                if (panel && !inPiP) {
+                if (panel && !mini && !inPiP) {
                     PlayerOptions(player, tracks, session, isMusic, fit, zoom, speed, { fit = it },
                         { zoom = it }, { panel = false }, model, controls)
                 }
