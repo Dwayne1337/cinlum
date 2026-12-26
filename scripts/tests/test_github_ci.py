@@ -626,6 +626,18 @@ class AppleSimulatorJobs(unittest.TestCase):
                 #!/bin/sh
                 echo "xcodebuild $*"
                 case "$*" in
+                  -version)
+                    if [ -n "$PROBE_STARTUP" ]; then
+                      touch checking
+                      for i in 1 2 3 4 5; do [ -f booting ] && break; sleep 1; done
+                      [ -f booting ] || exit 28
+                    fi ;;
+                  *test-without-building*)
+                    if [ -n "$PROBE_STARTUP" ]; then
+                      touch testing
+                      for i in 1 2 3 4 5; do [ -f monitoring ] && break; sleep 1; done
+                      [ -f monitoring ] || exit 29
+                    fi ;;
                   *-resolvePackageDependencies*)
                     if [ -n "$PROBE_OVERLAP" ]; then
                       touch resolving
@@ -656,6 +668,19 @@ class AppleSimulatorJobs(unittest.TestCase):
                 "print(sys.argv[2] + ('-retry' if retry else ''))\n")
             (root / "xcrun").write_text(textwrap.dedent("""\
                 #!/bin/sh
+                if [ "$1 $2" = "simctl boot" ] && [ -n "$PROBE_STARTUP" ]; then
+                  touch booting
+                  for i in 1 2 3 4 5; do [ -f checking ] && break; sleep 1; done
+                  [ -f checking ] || exit 30
+                fi
+                if [ "$1 $2" = "simctl bootstatus" ]; then
+                  if [ -n "$PROBE_STARTUP" ]; then
+                    touch monitoring
+                    for i in 1 2 3 4 5; do [ -f testing ] && break; sleep 1; done
+                    [ -f testing ] || exit 31
+                  fi
+                  exit "${STATUS_ERROR:-0}"
+                fi
                 case "$1 $2 $3" in
                   "simctl boot iPad") echo boot-iPad; exit "${BOOT_ERROR:-0}" ;;
                   "simctl boot iPad-retry") exit "${RETRY_ERROR:-0}" ;;
@@ -675,7 +700,9 @@ class AppleSimulatorJobs(unittest.TestCase):
             self.assertIn("cargo rustc", log)
             self.assertNotIn("test-without-building", log)
             for family in ("iPhone", "iPad"):
-                log = run("iOS", "simulator", family, CINLUM_IOS_TEST_ONLY="true")
+                log = run("iOS", "simulator", family, CINLUM_IOS_TEST_ONLY="true", PROBE_STARTUP="1")
+                for marker in ("booting", "checking", "testing", "monitoring"):
+                    (root / marker).unlink()
                 app = root / "Derived Data" / family / "Build/Products/Release-iphonesimulator"
                 self.assertTrue((app / "link").is_symlink())
                 self.assertTrue(os.access(app / "link", os.X_OK))
@@ -701,10 +728,17 @@ class AppleSimulatorJobs(unittest.TestCase):
             self.assertNotIn("test-without-building", failure.exception.output)
             self.assertFalse((root / "deleted").exists())
             (root / "git").write_text("#!/bin/sh\necho different-source\n")
-            with self.assertRaises(subprocess.CalledProcessError):
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
                 run("iOS", "simulator", "iPhone", CINLUM_IOS_TEST_ONLY="true")
+            self.assertNotIn("test-without-building", failure.exception.output)
+            self.assertEqual((root / "deleted").read_text().splitlines(), ["iPhone"])
+            (root / "deleted").unlink()
             (root / "git").write_text('#!/bin/sh\necho "$0 $@"\n')
-            self.assertFalse((root / "deleted").exists())
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                run("iOS", "simulator", "iPhone", CINLUM_IOS_TEST_ONLY="true", STATUS_ERROR="32")
+            self.assertEqual(failure.exception.returncode, 32)
+            self.assertNotIn("verified", failure.exception.output)
+            self.assertEqual((root / "deleted").read_text().splitlines(), ["iPhone"])
 
             for code, retry, expected in (("60", "0", 0), ("60", "60", 60), ("2", "0", 2)):
                 with self.subTest(boot=code, retry=retry):
@@ -722,8 +756,9 @@ class AppleSimulatorJobs(unittest.TestCase):
                     self.assertEqual((root / "deleted").read_text().splitlines(), devices)
             (root / "replaced").unlink(missing_ok=True)
             (root / "ios-tests.tar").unlink()
-            with self.assertRaises(subprocess.CalledProcessError):
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
                 run("iOS", "simulator", "iPhone", CINLUM_IOS_TEST_ONLY="true")
+            self.assertNotIn("test-without-building", failure.exception.output)
             tv = run("tvOS", "simulator", "AppleTV")
             self.assertNotIn("-resolvePackageDependencies", tv)
             self.assertIn("cargo rustc", tv)

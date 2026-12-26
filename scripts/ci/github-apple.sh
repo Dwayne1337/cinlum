@@ -23,7 +23,7 @@ out="$PWD/target/apple-ci/$platform-$family"
 build_root="${RUNNER_TEMP:-$PWD/.local/ci-tools}/cinlum-apple-build"
 derived_data="${CINLUM_APPLE_DERIVED_DATA:-$build_root/DerivedData-$platform-$family}"
 mkdir -p "$out" "$build_root"
-{
+record_toolchain() {
   xcodebuild -version
   xcrun --sdk "$sdk" --show-sdk-version
   rustc --version
@@ -75,8 +75,17 @@ if [[ "$mode" == simulator ]]; then
 fi
 
 if [[ "$platform:$mode" == iOS:simulator && "${CINLUM_IOS_TEST_ONLY:-}" == true ]]; then
-  bash scripts/ci/github-ios-products.sh unpack "$derived_data/Build" "$out/toolchain.txt"
+  # Creating a fresh device is independent of the downloaded products.
+  # Never give Xcode the test specification until its identity is verified.
+  (
+    record_toolchain
+    bash scripts/ci/github-ios-products.sh unpack "$derived_data/Build" "$out/toolchain.txt"
+  ) &
+  worker_pid=$!
+  start_simulator
+  wait_for_worker
 else
+  record_toolchain
   # Clang rejects multiple Apple deployment-target variables in one environment.
   unset MACOSX_DEPLOYMENT_TARGET IPHONEOS_DEPLOYMENT_TARGET TVOS_DEPLOYMENT_TARGET
   if [[ "$platform" == iOS ]]; then
@@ -136,7 +145,7 @@ else
 fi
 
 if [[ "$mode" == simulator ]]; then
-  start_simulator
+  if [[ -z "$simulator" ]]; then start_simulator; fi
   if [[ "$platform" == iOS ]]; then
     # A launch retry reuses this family's exact test products.
     shopt -s nullglob
@@ -149,7 +158,15 @@ if [[ "$mode" == simulator ]]; then
     action=test
   fi
   for attempt in 1 2; do
-    xcrun simctl bootstatus "$simulator" -b
+    if [[ "$platform" == iOS ]]; then
+      # Xcode can initialize its test session while CoreSimulator finishes
+      # booting the destination. Require both processes to succeed.
+      xcrun simctl bootstatus "$simulator" -b &
+      worker_pid=$!
+    else
+      # tvOS already has a concurrent macOS host check.
+      xcrun simctl bootstatus "$simulator" -b
+    fi
     attempt_out="$out/attempt-$attempt"
     mkdir -p "$attempt_out"
     result_bundle="$attempt_out/TestResults-$(date -u +%Y%m%dT%H%M%SZ)-$$.xcresult"
@@ -157,6 +174,7 @@ if [[ "$mode" == simulator ]]; then
     status=0
     xcodebuild "${test_args[@]}" "${destination[@]}" -parallel-testing-enabled NO \
       -resultBundlePath "$result_bundle" "$action" 2>&1 | tee "$attempt_out/xcodebuild.log" || status=$?
+    if [[ "$platform" == iOS ]]; then wait_for_worker; fi
     xcrun xcresulttool get test-results summary --path "$result_bundle" > "$summary"
     if [[ "$status" == 0 ]]; then
       python3 scripts/ci/github-test-results.py xctest "$summary"
