@@ -103,26 +103,28 @@ else
     "CINLUM_CODEC_CACHE=$build_root/codecs"
   )
   if [[ "$platform:$mode" == iOS:simulator ]]; then
-    # Resolve the pinned MPVKit revision during Rust compilation, before
-    # simulator startup competes with package downloads and extraction.
+    # Resolve MPVKit and prepare the host generator during the target build.
+    # The ci and release profiles have separate output locks. Limit the
+    # generator to one job so the simulator library keeps most of the CPU.
     (cd apps/apple && "$xcodegen_bin" generate --spec project.yml)
     (
       xcodebuild "${args[@]}" -resolvePackageDependencies 2>&1 | tee "$out/packages.log"
+      cargo build --locked --profile ci -p uniffi-bindgen --jobs 1
     ) &
     worker_pid=$!
   fi
   rustup target add "$rust_target"
   cargo rustc --locked --lib --crate-type staticlib -p cinlum-core --release --target "$rust_target"
+  if [[ "$platform:$mode" == iOS:simulator ]]; then
+    wait_for_worker
+    args+=(-skipPackageUpdates COMPILER_INDEX_STORE_ENABLE=NO)
+  fi
   # UniFFI reads metadata directly from the target archive. Only the
   # optimized macOS home-loading executable needs a host library.
   cargo run --locked --profile ci -p uniffi-bindgen -- generate \
     --library "target/$rust_target/release/libcinlum_core.a" --language swift \
     --out-dir apps/apple/Shared/Generated
-  if [[ "$platform:$mode" == iOS:simulator ]]; then
-    # Regenerate with the Swift bindings only after Xcode releases the project.
-    wait_for_worker
-    args+=(-skipPackageUpdates)
-  elif [[ "$platform:$mode" == tvOS:simulator ]]; then
+  if [[ "$platform:$mode" == tvOS:simulator ]]; then
     # The host executable and Xcode read the same generated Swift sources
     # but write to different build trees. finish waits for both checks.
     (

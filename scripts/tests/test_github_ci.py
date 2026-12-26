@@ -618,9 +618,12 @@ class AppleSimulatorJobs(unittest.TestCase):
                 echo "cargo $*"
                 if [ "$1" = rustc ] && [ -n "$PROBE_OVERLAP" ]; then
                   touch compiling
-                  for i in 1 2 3 4 5; do [ -f resolving ] && break; sleep 1; done
-                  [ -f resolving ] || exit 25
+                  for i in 1 2 3 4 5; do [ -f bindgen ] && break; sleep 1; done
+                  [ -f bindgen ] || exit 25
                 fi
+                case "$*" in
+                  build*uniffi-bindgen*) touch bindgen; exit "${BINDGEN_ERROR:-0}" ;;
+                esac
             """))
             (root / "xcodebuild").write_text(textwrap.dedent("""\
                 #!/bin/sh
@@ -640,7 +643,6 @@ class AppleSimulatorJobs(unittest.TestCase):
                     fi ;;
                   *-resolvePackageDependencies*)
                     if [ -n "$PROBE_OVERLAP" ]; then
-                      touch resolving
                       for i in 1 2 3 4 5; do [ -f compiling ] && break; sleep 1; done
                       [ -f compiling ] || exit 26
                     fi
@@ -696,7 +698,11 @@ class AppleSimulatorJobs(unittest.TestCase):
             self.assertEqual(log.count("generate --spec project.yml"), 2)
             self.assertIn("generic/platform=iOS Simulator ARCHS=arm64 build-for-testing", log)
             self.assertIn("--library target/aarch64-apple-ios-sim/release/libcinlum_core.a", log)
-            self.assertNotIn("cargo build", log)
+            generator = "cargo build --locked --profile ci -p uniffi-bindgen --jobs 1"
+            self.assertLess(log.index("-resolvePackageDependencies"), log.index(generator))
+            self.assertLess(log.index(generator), log.index("cargo run"))
+            self.assertIn("-skipPackageUpdates COMPILER_INDEX_STORE_ENABLE=NO", log)
+            self.assertNotIn("cargo build --locked -p cinlum-core", log)
             self.assertIn("cargo rustc", log)
             self.assertNotIn("test-without-building", log)
             for family in ("iPhone", "iPad"):
@@ -718,6 +724,14 @@ class AppleSimulatorJobs(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError) as failure:
                 run("iOS", "simulator", "iPhone", PACKAGE_ERROR="27")
             self.assertEqual(failure.exception.returncode, 27)
+            self.assertNotIn(generator, failure.exception.output)
+            self.assertNotIn("build-for-testing", failure.exception.output)
+            self.assertFalse((root / "deleted").exists())
+
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                run("iOS", "simulator", "build", BINDGEN_ERROR="33")
+            self.assertEqual(failure.exception.returncode, 33)
+            self.assertNotIn("cargo run", failure.exception.output)
             self.assertNotIn("build-for-testing", failure.exception.output)
             self.assertFalse((root / "deleted").exists())
 
