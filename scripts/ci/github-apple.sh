@@ -82,15 +82,35 @@ else
   export TVOS_DEPLOYMENT_TARGET=17.0
 fi
 xcodegen_bin="$(bash scripts/ci/github-xcodegen.sh)"
+mkdir -p apps/apple/Shared/Generated
+args=(
+  -project apps/apple/Cinlum.xcodeproj -scheme "Cinlum-$platform"
+  -configuration Release -sdk "$sdk" -derivedDataPath "$derived_data"
+  -clonedSourcePackagesDirPath "$build_root/SourcePackages"
+  CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
+  "CINLUM_CODEC_CACHE=$build_root/codecs"
+)
+if [[ "$platform:$mode" == iOS:simulator ]]; then
+  # Resolve the pinned MPVKit revision during Rust compilation, before
+  # simulator startup competes with package downloads and extraction.
+  (cd apps/apple && "$xcodegen_bin" generate --spec project.yml)
+  (
+    xcodebuild "${args[@]}" -resolvePackageDependencies 2>&1 | tee "$out/packages.log"
+  ) &
+  worker_pid=$!
+fi
 rustup target add "$rust_target"
 cargo rustc --locked --lib --crate-type staticlib -p cinlum-core --release --target "$rust_target"
 # UniFFI reads metadata directly from the target archive. Only the
 # optimized macOS home-loading executable needs a host library.
-mkdir -p apps/apple/Shared/Generated
 cargo run --locked --profile ci -p uniffi-bindgen -- generate \
   --library "target/$rust_target/release/libcinlum_core.a" --language swift \
   --out-dir apps/apple/Shared/Generated
-if [[ "$platform:$mode" == tvOS:simulator ]]; then
+if [[ "$platform:$mode" == iOS:simulator ]]; then
+  # Regenerate with the Swift bindings only after Xcode releases the project.
+  wait_for_worker
+  args+=(-skipPackageUpdates)
+elif [[ "$platform:$mode" == tvOS:simulator ]]; then
   # The host executable and Xcode read the same generated Swift sources
   # but write to different build trees. finish waits for both checks.
   (
@@ -102,13 +122,6 @@ if [[ "$platform:$mode" == tvOS:simulator ]]; then
 fi
 (cd apps/apple && "$xcodegen_bin" generate --spec project.yml)
 
-args=(
-  -project apps/apple/Cinlum.xcodeproj -scheme "Cinlum-$platform"
-  -configuration Release -sdk "$sdk" -derivedDataPath "$derived_data"
-  -clonedSourcePackagesDirPath "$build_root/SourcePackages"
-  CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
-  "CINLUM_CODEC_CACHE=$build_root/codecs"
-)
 if [[ "$mode" == simulator ]]; then
   if [[ "$platform" == iOS ]]; then
     # Build for the ARM64 simulator SDK while CoreSimulator creates and

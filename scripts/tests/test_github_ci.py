@@ -137,6 +137,14 @@ class WorkflowQueues(unittest.TestCase):
                 self.assertEqual("installing" in result.stdout, install == "true")
                 self.assertEqual("clippy" in result.stdout, cargo == 0)
 
+    def test_playback_reuses_workspace_features_and_selects_desktop_binary(self):
+        desktop = workflow_job(SourceToolchain.ci, "desktop")
+        self.assertIn('"cargo", "test", "--locked", "--profile", "ci", "--workspace",', desktop)
+        self.assertIn('"--bin", "cinlum", "--", "--ignored", "--exact"', desktop)
+        media = (ROOT / "scripts/ci/github-media.sh").read_text()
+        self.assertIn('cargo test --workspace --bin cinlum --locked --profile ci "$test_name"', media)
+        self.assertIn("--ignored --exact --test-threads=1", media)
+
     def test_ci_skips_pushes_and_limits_shared_cache_writes(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         triggers = ci.split("permissions:", 1)[0]
@@ -599,10 +607,26 @@ class AppleSimulatorJobs(unittest.TestCase):
                 stub.chmod(0o755)
             (root / "python3").symlink_to(sys.executable)
             (ci / "github-test-results.py").write_text("print('verified')")
+            (root / "cargo").write_text(textwrap.dedent("""\
+                #!/bin/sh
+                echo "cargo $*"
+                if [ "$1" = rustc ] && [ -n "$PROBE_OVERLAP" ]; then
+                  touch compiling
+                  for i in 1 2 3 4 5; do [ -f resolving ] && break; sleep 1; done
+                  [ -f resolving ] || exit 25
+                fi
+            """))
             (root / "xcodebuild").write_text(textwrap.dedent("""\
                 #!/bin/sh
                 echo "xcodebuild $*"
                 case "$*" in
+                  *-resolvePackageDependencies*)
+                    if [ -n "$PROBE_OVERLAP" ]; then
+                      touch resolving
+                      for i in 1 2 3 4 5; do [ -f compiling ] && break; sleep 1; done
+                      [ -f compiling ] || exit 26
+                    fi
+                    exit "${PACKAGE_ERROR:-0}" ;;
                   *build-for-testing*)
                     if [ -n "$PROBE_OVERLAP" ]; then
                       touch building
@@ -641,8 +665,13 @@ class AppleSimulatorJobs(unittest.TestCase):
             """))
             for family in ("iPhone", "iPad"):
                 log = run("iOS", "simulator", family, PROBE_OVERLAP="1")
+                (root / "compiling").unlink()
+                (root / "resolving").unlink()
                 (root / "building").unlink()
                 (root / "booting").unlink()
+                self.assertEqual(log.count("-resolvePackageDependencies"), 1)
+                self.assertLess(log.index("-resolvePackageDependencies"), log.index("-skipPackageUpdates"))
+                self.assertEqual(log.count("generate --spec project.yml"), 2)
                 self.assertIn("generic/platform=iOS Simulator ARCHS=arm64 build-for-testing", log)
                 self.assertIn(f"platform=iOS Simulator,id={family}", log)
                 self.assertNotIn("home", log)
@@ -655,6 +684,12 @@ class AppleSimulatorJobs(unittest.TestCase):
                 self.assertEqual(log.count("verified"), 1)
                 self.assertEqual((root / "deleted").read_text().splitlines(), [family])
                 (root / "deleted").unlink()
+
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                run("iOS", "simulator", "iPhone", PACKAGE_ERROR="27")
+            self.assertEqual(failure.exception.returncode, 27)
+            self.assertNotIn("build-for-testing", failure.exception.output)
+            self.assertFalse((root / "deleted").exists())
 
             # A stale specification from a prior build must never mask a
             # background build failure, even when tee and boot both succeed.
@@ -679,6 +714,7 @@ class AppleSimulatorJobs(unittest.TestCase):
                     self.assertEqual((root / "deleted").read_text().splitlines(), devices)
             (root / "replaced").unlink(missing_ok=True)
             tv = run("tvOS", "simulator", "AppleTV")
+            self.assertNotIn("-resolvePackageDependencies", tv)
             self.assertIn("cargo rustc", tv)
             self.assertIn("home", tv)
             self.assertIn("cargo build --locked -p cinlum-core --release", tv)

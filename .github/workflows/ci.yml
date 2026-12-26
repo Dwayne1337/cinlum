@@ -227,7 +227,7 @@ jobs:
                   "cache_ahead_bounds_read_ahead_and_releases_players_after_seeking",
               ]
               result = subprocess.run([
-                  "cargo", "test", "--locked", "--profile", "ci", "-p", "cinlum-desktop",
+                  "cargo", "test", "--locked", "--profile", "ci", "--workspace",
                   "--bin", "cinlum", "--", "--ignored", "--exact", "--test-threads=1",
                   "--color", "never", *("mpv::transition_tests::" + name for name in tests),
               ], stdout=subprocess.PIPE, text=True)
