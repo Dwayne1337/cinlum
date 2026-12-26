@@ -46,7 +46,8 @@ class SourceToolchain(unittest.TestCase):
         for workflow, dependency, jobs in (
             (self.ci, "plan", ["quality", "desktop", "apple-simulator",
                                  "apple-device", "android", "android-emulator"]),
-            (self.release, "checks", ["desktop", "android", "source", "publish"]),
+            (self.release, "prepare", ["desktop", "source"]),
+            (self.release, "checks", ["android", "publish"]),
         ):
             self.assertNotIn("RUSTUP_TOOLCHAIN:", workflow.split("\njobs:\n")[0])
             for name in jobs:
@@ -54,6 +55,21 @@ class SourceToolchain(unittest.TestCase):
                     job = workflow_job(workflow, name)
                     self.assertIn("      RUSTUP_TOOLCHAIN: ${{ needs." + dependency + ".outputs.rust_toolchain }}",
                                   job.split("    steps:\n")[0])
+
+    def test_unsigned_packaging_overlaps_checks_but_publication_waits(self):
+        prepare = workflow_job(self.release, "prepare")
+        self.assertIn("rust_toolchain: ${{ steps.rust.outputs.channel }}", prepare)
+        self.assertIn("CANDIDATE: ${{ steps.version.outputs.commit }}", prepare)
+        self.assertIn('os.environ["CANDIDATE"] + ":rust-toolchain.toml"', prepare)
+        for name in ("desktop", "source"):
+            job = workflow_job(self.release, name)
+            self.assertIn("    needs: prepare\n    if: needs.prepare.outputs.should_release == 'true'", job)
+            self.assertNotIn("needs.checks", job)
+            self.assertIn("ref: ${{ needs.prepare.outputs.sha }}", job)
+        self.assertIn("&& needs.prepare.outputs.has_desktop == 'true'", workflow_job(self.release, "desktop"))
+        publish = workflow_job(self.release, "publish")
+        self.assertIn("needs: [prepare, checks, desktop, android, source]", publish)
+        self.assertIn("needs.checks.result == 'success'", publish)
 
     def test_resolver_and_android_setup_use_fixture_pin_without_installing(self):
         step = workflow_job(self.ci, "plan").split("        id: rust\n        run: |\n", 1)[1]
