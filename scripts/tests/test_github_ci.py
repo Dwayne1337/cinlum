@@ -123,10 +123,13 @@ class WorkflowQueues(unittest.TestCase):
     def test_release_packaging_consumes_ci_caches_without_publishing_them(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         release = (ROOT / ".github/workflows/release.yml").read_text()
-        for job, key in (("desktop", "desktop-${{ matrix.runner }}"), ("android", "android-all-abis")):
-            self.assertIn(f"key: {key}\n", workflow_job(ci, job))
-            self.assertIn(f"key: {key}\n          save-if: 'false'", workflow_job(release, job))
-        self.assertIn("cache-read-only: true", workflow_job(release, "android"))
+        key = "key: desktop-${{ matrix.runner }}"
+        self.assertIn(key, workflow_job(ci, "desktop"))
+        self.assertIn(f"{key}\n          save-if: 'false'", workflow_job(release, "desktop"))
+        self.assertIn("key: android-all-abis\n", workflow_job(ci, "android"))
+        build = workflow_job(release, "android-build")
+        self.assertIn("shared-key: android-all-abis-android\n          save-if: 'false'", build)
+        self.assertIn("cache-read-only: true", build)
         self.assertIn("uses: ./.github/workflows/ci.yml", workflow_job(release, "checks"))
         for step in re.split(r"(?m)^      - ", ci):
             if "uses: actions/cache/save@" in step:
@@ -139,12 +142,13 @@ class WorkflowQueues(unittest.TestCase):
     def test_release_downloads_require_matching_digests(self):
         release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         downloads = re.findall(r"actions/download-artifact@(\w+).*?\n        with:\n((?:          [^\n]+\n)+)", release)
-        self.assertEqual(len(downloads), 2)
+        self.assertEqual(len(downloads), 3)
         for pin, inputs in downloads:
             self.assertRegex(pin, r"^[0-9a-f]{40}$")
             self.assertIn("          digest-mismatch: error\n", inputs)
-        self.assertIn("pattern: release-*", downloads[0][1])
-        self.assertIn("name: android-signing-identity", downloads[1][1])
+        self.assertIn("artifact-ids: ${{ needs.android-build.outputs.artifact }}", downloads[0][1])
+        self.assertIn("pattern: release-*", downloads[1][1])
+        self.assertIn("name: android-signing-identity", downloads[2][1])
 
     def previous_commit_binding(self, block, indent, inherited=None):
         # Inspect only the direct env mapping. Reject unsupported forms rather
@@ -171,8 +175,8 @@ class WorkflowQueues(unittest.TestCase):
         self.assertIn("previous_commit: ${{ steps.version.outputs.previous_commit }}",
                       workflow_job(release, "prepare"))
         command = "version.py --root . stamp"
-        self.assertEqual(release.count(command), 4)
-        for name in ("desktop", "android", "source", "publish"):
+        self.assertEqual(release.count(command), 5)
+        for name in ("desktop", "android-build", "android", "source", "publish"):
             job, steps = workflow_job(release, name).split("    steps:\n", 1)
             binding = self.previous_commit_binding(job, 4)
             stamps = [step for step in re.split(r"(?m)^      - ", steps) if command in step]
@@ -190,7 +194,7 @@ class WorkflowQueues(unittest.TestCase):
     def test_stamp_cannot_clear_the_inherited_baseline(self):
         release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         stamps = list(re.finditer(r"(?m)^      - name: Stamp .*\n", release))
-        self.assertEqual(len(stamps), 4)
+        self.assertEqual(len(stamps), 5)
         for stamp in stamps:
             with self.subTest(step=stamp[0]):
                 prefix = release[:stamp.end()] + "        env:\n          PREVIOUS_COMMIT: "
@@ -202,12 +206,22 @@ class WorkflowQueues(unittest.TestCase):
     def test_android_release_environment_is_limited_to_main_after_checks(self):
         release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         job = workflow_job(release, "android")
-        self.assertIn("    needs: [prepare, checks]", job)
+        build = workflow_job(release, "android-build")
+        self.assertIn("    needs: prepare\n", build)
+        self.assertIn("needs.prepare.outputs.should_release == 'true'", build)
+        self.assertIn("needs.prepare.outputs.has_android == 'true'", build)
+        self.assertIn("ref: ${{ needs.prepare.outputs.sha }}", build)
+        self.assertIn("./gradlew --no-daemon :app:assembleRelease", build)
+        self.assertNotIn("secrets.", build)
+        self.assertNotIn("environment:", build)
+        self.assertIn("    needs: [prepare, checks, android-build]", job)
         self.assertIn("    if: github.ref == 'refs/heads/main' && needs.prepare.outputs.has_android == 'true'", job)
         self.assertIn("    environment: android-release", job)
-        self.assertIn("      CINLUM_CI_CENTRAL_MIRROR: 'true'", job)
-        self.assertLess(job.index(":app:help"), job.index("secrets.ANDROID_"))
-        self.assertIn("./gradlew --no-daemon :app:assembleRelease", job)
+        self.assertNotIn("gradlew", job)
+        self.assertIn("needs.android-build.outputs.sha256", job)
+        self.assertLess(job.index("sha256sum"), job.index("secrets.ANDROID_"))
+        self.assertIn('apksigner" sign', job)
+        self.assertIn("android_signing.py inspect-apk", job)
         self.assertEqual(job.count("secrets.ANDROID_"), 4)
         self.assertEqual(release.count("secrets.ANDROID_"), 4)
 
