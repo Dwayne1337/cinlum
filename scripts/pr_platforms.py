@@ -63,7 +63,8 @@ def select(base: str, head: str = "HEAD") -> list[str]:
             # Shared by XCTest and both JUnit checks.
             scopes.update(("apple", "android"))
         elif path.startswith("apps/apple/") or path in {
-                "scripts/check-home-loading.sh", "scripts/tests/home_loading.swift", "scripts/ci/github-simulator.py"}:
+                "scripts/check-home-loading.sh", "scripts/tests/home_loading.swift", "scripts/ci/github-simulator.py",
+                "scripts/ci/github-ios-products.sh"}:
             scopes.add("apple")
         elif (path.startswith(("crates/cinlum-desktop/src/", "crates/cinlum-desktop/tests/"))
               or re.fullmatch(r"scripts/tests/desktop_[A-Za-z0-9_]+[.]py", path)):
