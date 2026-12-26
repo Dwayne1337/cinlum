@@ -321,13 +321,14 @@ jobs:
         id: first
         env:
           CINLUM_APPLE_DERIVED_DATA: ${{ runner.temp }}/simulator-derived-data
+          CINLUM_PARALLEL_IPAD: ${{ matrix.platform == 'iOS' }}
           CINLUM_TEST_PLATFORM: ${{ matrix.platform }}
           CINLUM_TEST_FAMILY: ${{ matrix.family }}
         run: bash scripts/ci/github-apple.sh "$CINLUM_TEST_PLATFORM" simulator "$CINLUM_TEST_FAMILY"
-      # Older release sources omit the output and build normally on the second invocation.
+      # Older release scripts and failures before launch still need the separate iPad step.
       - name: Execute iPad XCTest with the same iOS native libraries
         if: >-
-          !cancelled() && matrix.platform == 'iOS' &&
+          !cancelled() && matrix.platform == 'iOS' && steps.first.outputs.ipad_started != 'true' &&
           (steps.first.outcome == 'success' || steps.first.outcome == 'failure')
         env:
           CINLUM_APPLE_DERIVED_DATA: ${{ runner.temp }}/simulator-derived-data

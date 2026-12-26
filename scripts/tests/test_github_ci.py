@@ -551,8 +551,8 @@ class AppleBuildReuse(unittest.TestCase):
                 'touch "$CINLUM_APPLE_DERIVED_DATA/Build/Products/Cinlum.xctestrun" ;; esac\n')
             output = root / "outputs"
 
-            def run(platform, mode, family, ready=""):
-                env = {"PATH": f"{root}:/usr/bin:/bin", "GITHUB_OUTPUT": str(output),
+            def run(platform, mode, family, ready="", **extra):
+                env = {**extra, "PATH": f"{root}:/usr/bin:/bin", "GITHUB_OUTPUT": str(output),
                        "CINLUM_REUSE_IOS_SIM": ready, "CINLUM_APPLE_DERIVED_DATA": str(root / "Derived Data")}
                 return subprocess.check_output(["bash", ci / "github-apple.sh", platform, mode, family],
                                                text=True, env=env)
@@ -564,6 +564,19 @@ class AppleBuildReuse(unittest.TestCase):
             self.assertIn("-xctestrun", first)
             self.assertIn("cargo rustc", first)
             self.assertEqual(output.read_text(), "ios_sim_ready=true\n")
+            parallel = run("iOS", "simulator", "iPhone", CINLUM_PARALLEL_IPAD="true")
+            self.assertEqual(parallel.count("build-for-testing"), 1)
+            self.assertEqual(parallel.count("test-without-building"), 2)
+            self.assertEqual(parallel.count("verified"), 2)
+            self.assertIn("ipad_started=true", output.read_text())
+            self.assertIn("steps.first.outputs.ipad_started != 'true'", workflow_job(SourceToolchain.ci, "apple-simulator"))
+            for family in ("iPad", "iPhone"):
+                (ci / "github-test-results.py").write_text(
+                    f"import sys\nsys.exit(17 if 'iOS-{family}/' in sys.argv[-1] else 0)\n")
+                with self.assertRaises(subprocess.CalledProcessError) as failure:
+                    run("iOS", "simulator", "iPhone", CINLUM_PARALLEL_IPAD="true")
+                self.assertEqual(failure.exception.returncode, 17)
+            (ci / "github-test-results.py").write_text("print('verified')")
             second = run("iOS", "simulator", "iPad", "true")
             self.assertNotIn("cargo ", second)
             self.assertNotIn("build-for-testing", second)

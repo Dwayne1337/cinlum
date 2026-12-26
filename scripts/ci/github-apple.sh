@@ -80,7 +80,17 @@ if [[ "$mode" == simulator ]]; then
     destination=(-destination "platform=$platform Simulator,id=$simulator" -destination-timeout 120)
   }
   simulator=""
-  trap cleanup EXIT
+  ipad_pid=""
+  finish() {
+    local result=$? ipad_result=0
+    cleanup
+    if [[ -n "$ipad_pid" ]]; then
+      wait "$ipad_pid" || ipad_result=$?
+      if [[ "$result" == 0 ]]; then result=$ipad_result; fi
+    fi
+    exit "$result"
+  }
+  trap finish EXIT
   start_simulator
   test_args=("${args[@]}")
   action=test
@@ -97,6 +107,14 @@ if [[ "$mode" == simulator ]]; then
     action=test-without-building
     if [[ "$family" == iPhone && -n "${GITHUB_OUTPUT:-}" ]]; then
       echo "ios_sim_ready=true" >> "$GITHUB_OUTPUT"
+      # Both processes read the completed test products. Each owns its own
+      # simulator, timeout retry, logs and result bundles.
+      if [[ "${CINLUM_PARALLEL_IPAD:-}" == true ]]; then
+        CINLUM_REUSE_IOS_SIM=true CINLUM_APPLE_DERIVED_DATA="$derived_data" \
+          bash scripts/ci/github-apple.sh iOS simulator iPad &
+        ipad_pid=$!
+        echo "ipad_started=true" >> "$GITHUB_OUTPUT"
+      fi
     fi
   fi
   for attempt in 1 2; do
