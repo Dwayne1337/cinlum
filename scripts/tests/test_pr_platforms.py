@@ -57,6 +57,13 @@ class PullRequestScopeTests(unittest.TestCase):
         shared = {"quality", "plan", "dependency-audit"}
         cases = [
             (["docs/BUILDING.md", "README.md"], ["metadata"], set()),
+            (["build-manifest.json"], ["metadata"], set()),
+            ([".github/release.yml", "README.md", "docs/RELEASING.md", "scripts/release_notes.py",
+              "scripts/tests/test_release_notes.py"], ["metadata"], set()),
+            ([".github/workflows/download-site.yml", "site/assets/gallery.webp", "site/build.cjs",
+              "scripts/tests/download-site.test.cjs"], ["metadata"], set()),
+            (["site/site.js", "apps/apple/iOS/Player.swift"], ["apple"], {"apple-simulator"}),
+            (["build-manifest.json", "crates/cinlum-desktop/src/main.rs"], ["desktop"], {"desktop"}),
             ([".github/workflows/triage.yml", "scripts/tests/test_github_ci.py"], ["metadata"], set()),
             (["scripts/ci/github-simulator.py"], ["apple"], {"apple-simulator"}),
             (["scripts/ci/github-apple.sh"], ["apple", "apple-device"], {"apple-simulator", "apple-device"}),
@@ -91,11 +98,22 @@ class PullRequestScopeTests(unittest.TestCase):
                         platforms.verify_ci_results(selection, {**jobs, name: {"result": "skipped"}},
                                                    pull_request=True)
         for paths in (["scripts/tests/desktop_/nested.py"], ["docs/CI.md", "Cargo.lock"],
+                      ["site/site.js", "scripts/release.py"], ["site-old/index.html"],
+                      ["scripts/release_notes.py", ".github/workflows/release.yml.bak"],
+                      ["build-manifest.json", "Cargo.lock"],
                       ["crates/cinlum-desktop/Cargo.toml"], ["apps/apple/a", "CREDITS.md"],
                       ["crates/cinlum-core/Cargo.toml"], ["Cargo.toml"], [".github/workflows/security.yml"]):
             with self.subTest(paths=paths), patch.object(pr.subprocess, "check_output",
                                                         return_value="\0".join(paths).encode()):
                 self.assertEqual(pr.select("base"), list(pr.ALL_OS))
+
+    def test_site_changes_have_dedicated_pr_checks(self):
+        workflow = (ROOT / ".github/workflows/download-site.yml").read_text()
+        paths = workflow.split("  pull_request:\n", 1)[1].split("  push:\n", 1)[0]
+        for path in ("site/**", "scripts/tests/download-site.test.cjs", ".github/workflows/download-site.yml"):
+            self.assertIn(f"- '{path}'", paths)
+        self.assertIn("node --test scripts/tests/download-site.test.cjs", workflow)
+        self.assertIn("VERCEL_ENV=production node site/build.cjs", workflow)
 
     def test_fast_matrix_and_fail_closed_fallback(self):
         for count in range(1, 4):
