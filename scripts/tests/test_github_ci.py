@@ -126,15 +126,21 @@ class WorkflowQueues(unittest.TestCase):
         self.assertIn("github.event_name == 'schedule' && inputs.ref == github.sha", ci)
         self.assertNotIn("'push'", ci)
 
+    def test_desktop_bundles_share_only_the_release_profile_cache(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        release = (ROOT / ".github/workflows/release.yml").read_text()
+        # A shared key omits the job suffix. Tests keep their job-specific key.
+        key = "shared-key: desktop-${{ matrix.runner }}"
+        self.assertIn(key, workflow_job(ci, "desktop-package"))
+        self.assertIn(f"{key}\n          save-if: 'false'", workflow_job(release, "desktop"))
+        self.assertNotIn("shared-key:", workflow_job(ci, "desktop"))
+
     def test_release_packaging_consumes_ci_caches_without_publishing_them(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         release = (ROOT / ".github/workflows/release.yml").read_text()
-        for producer, consumer, key in (
-            ("desktop-package", "desktop", "shared-key: desktop-release-${{ matrix.runner }}"),
-            ("android", "android", "key: android-all-abis"),
-        ):
-            self.assertIn(f"{key}\n", workflow_job(ci, producer))
-            self.assertIn(f"{key}\n          save-if: 'false'", workflow_job(release, consumer))
+        for job, key in (("desktop", "desktop-${{ matrix.runner }}"), ("android", "android-all-abis")):
+            self.assertIn(f"key: {key}\n", workflow_job(ci, job))
+            self.assertIn(f"key: {key}\n          save-if: 'false'", workflow_job(release, job))
         self.assertIn("cache-read-only: true", workflow_job(release, "android"))
         self.assertIn("uses: ./.github/workflows/ci.yml", workflow_job(release, "checks"))
         for step in re.split(r"(?m)^      - ", ci):
