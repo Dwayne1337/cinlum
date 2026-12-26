@@ -116,6 +116,7 @@ class SelectionTests(unittest.TestCase):
                 self.assertIn("quality", jobs)
                 self.assertIn("dependency-audit", jobs)
                 self.assertEqual("desktop" in jobs, bool(actual_desktop))
+                self.assertEqual("desktop-package" in jobs, bool(actual_desktop))
                 self.assertIn("plan", jobs)
                 self.assertEqual("android" in jobs, "android" in selection)
                 self.assertEqual("android-emulator" in jobs, "android" in selection)

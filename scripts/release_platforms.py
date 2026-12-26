@@ -28,7 +28,7 @@ DOWNLOAD_NAMES = {
     "android": "a signed Android APK",
 }
 CI_JOBS = {
-    "dependency-audit", "plan", "quality", "desktop",
+    "dependency-audit", "plan", "quality", "desktop", "desktop-package",
     "apple-simulator", "apple-device", "android", "android-emulator",
 }
 
@@ -170,6 +170,8 @@ def required_ci_jobs(platforms: list[str], *, pull_request: bool = False) -> set
     required = {"dependency-audit", "plan", "quality"}
     if scope["has_desktop"]:
         required.add("desktop")
+        if not scope["fast"]:
+            required.add("desktop-package")
     if scope["has_apple"]:
         required.add("apple-simulator")
     if scope["has_apple_device"]:

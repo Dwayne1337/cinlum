@@ -44,7 +44,7 @@ class SourceToolchain(unittest.TestCase):
         self.assertIn("value: ${{ jobs.plan.outputs.rust_toolchain }}", self.ci)
         self.assertIn("ref: ${{ needs.prepare.outputs.sha }}", workflow_job(self.release, "checks"))
         for workflow, dependency, jobs in (
-            (self.ci, "plan", ["quality", "desktop", "apple-simulator",
+            (self.ci, "plan", ["quality", "desktop", "desktop-package", "apple-simulator",
                                  "apple-device", "android", "android-emulator"]),
             (self.release, "checks", ["desktop", "android", "source", "publish"]),
         ):
@@ -101,12 +101,18 @@ class WorkflowQueues(unittest.TestCase):
         self.assertIn("!contains(github.event.pull_request.labels.*.name, 'full-ci')", plan)
         self.assertIn('if [[ -n "$PR_BASE" ]]', plan)
         desktop = workflow_job(ci, "desktop")
-        self.assertEqual(desktop.count("if: needs.plan.outputs.fast == 'false'"), 3)
+        package = workflow_job(ci, "desktop-package")
+        self.assertIn("needs: plan\n", package)
+        self.assertIn("if: needs.plan.outputs.has_desktop == 'true' && needs.plan.outputs.fast == 'false'", package)
+        self.assertIn("fromJSON(needs.plan.outputs.desktop_matrix)", package)
+        self.assertIn("Build and verify Unix release bundle", package)
+        self.assertIn("Build and verify Windows release bundle", package)
+        self.assertNotIn("Build and verify", desktop)
         self.assertIn("if: matrix.media\n        run: bash scripts/ci/github-media.sh", desktop)
         self.assertIn("needs.plan.outputs.has_apple_device == 'true'", workflow_job(ci, "apple-device"))
         self.assertIn("fromJSON(needs.plan.outputs.android_apis)", workflow_job(ci, "android-emulator"))
         self.assertIn("python3 scripts/android-credits.py --check", workflow_job(ci, "android"))
-        self.assertIn("needs: [dependency-audit, plan, quality, desktop, apple-simulator, apple-device, "
+        self.assertIn("needs: [dependency-audit, plan, quality, desktop, desktop-package, apple-simulator, apple-device, "
                       "android, android-emulator]", workflow_job(ci, "required"))
 
     def test_ci_skips_pushes_and_limits_shared_cache_writes(self):
@@ -123,9 +129,12 @@ class WorkflowQueues(unittest.TestCase):
     def test_release_packaging_consumes_ci_caches_without_publishing_them(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         release = (ROOT / ".github/workflows/release.yml").read_text()
-        for job, key in (("desktop", "desktop-${{ matrix.runner }}"), ("android", "android-all-abis")):
-            self.assertIn(f"key: {key}\n", workflow_job(ci, job))
-            self.assertIn(f"key: {key}\n          save-if: 'false'", workflow_job(release, job))
+        for producer, consumer, key in (
+            ("desktop-package", "desktop", "shared-key: desktop-release-${{ matrix.runner }}"),
+            ("android", "android", "key: android-all-abis"),
+        ):
+            self.assertIn(f"{key}\n", workflow_job(ci, producer))
+            self.assertIn(f"{key}\n          save-if: 'false'", workflow_job(release, consumer))
         self.assertIn("cache-read-only: true", workflow_job(release, "android"))
         self.assertIn("uses: ./.github/workflows/ci.yml", workflow_job(release, "checks"))
         for step in re.split(r"(?m)^      - ", ci):

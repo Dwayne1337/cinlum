@@ -239,15 +239,47 @@ jobs:
           name: native-media-tests-${{ matrix.runner }}
           path: target/media-ci/
           retention-days: 7
+
+  desktop-package:
+    name: Bundle (${{ matrix.name }})
+    needs: plan
+    env:
+      RUSTUP_TOOLCHAIN: ${{ needs.plan.outputs.rust_toolchain }}
+    if: needs.plan.outputs.has_desktop == 'true' && needs.plan.outputs.fast == 'false'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.desktop_matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    steps:
+      - name: Enable Windows long paths
+        if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install pinned Rust tools
+        shell: bash
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: desktop-release-${{ matrix.runner }}
+          save-if: ${{ env.SAVE_MAIN_CACHE == 'true' }}
+      - name: Install Linux native dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/github-linux-deps.sh
       - name: Build and verify Unix release bundle
-        if: needs.plan.outputs.fast == 'false' && runner.os != 'Windows'
+        if: runner.os != 'Windows'
         run: bash scripts/ci/github-desktop.sh
       - name: Build and verify Windows release bundle
-        if: needs.plan.outputs.fast == 'false' && runner.os == 'Windows'
+        if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/ci/github-desktop.ps1
       - name: Preserve packaged CI build
-        if: needs.plan.outputs.fast == 'false'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: desktop-${{ matrix.runner }}
@@ -510,7 +542,7 @@ jobs:
   required:
     name: All supported platforms passed
     if: always()
-    needs: [dependency-audit, plan, quality, desktop, apple-simulator, apple-device, android, android-emulator]
+    needs: [dependency-audit, plan, quality, desktop, desktop-package, apple-simulator, apple-device, android, android-emulator]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
