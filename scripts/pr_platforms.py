@@ -18,6 +18,11 @@ ANDROID_FILES = {
 }
 METADATA = {
     "README.md", "CONTRIBUTING.md", "SECURITY.md",
+    # Runner declarations and release notes are not inputs to native builds.
+    "build-manifest.json", ".github/release.yml",
+    "scripts/release_notes.py", "scripts/tests/test_release_notes.py",
+    # The Download site workflow validates these paths on every matching PR.
+    ".github/workflows/download-site.yml", "scripts/tests/download-site.test.cjs",
     "scripts/github_triage.py", "scripts/pr_metadata.py",
     "scripts/tests/test_github_triage.py", "scripts/tests/test_pr_metadata.py",
     "scripts/tests/test_github_ci.py",
@@ -46,7 +51,7 @@ def select(base: str, head: str = "HEAD") -> list[str]:
         path = raw.decode("utf-8", "surrogateescape")
         if not path:
             continue
-        if path in METADATA or (path.startswith("docs/") and path.endswith(".md")):
+        if path in METADATA or path.startswith("site/") or (path.startswith("docs/") and path.endswith(".md")):
             scopes.add("metadata")
         elif path == "CREDITS.md":
             scopes.add("credits")
