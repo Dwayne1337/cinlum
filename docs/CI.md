@@ -6,7 +6,7 @@ Pull requests always run source quality (including the Python automation tests a
 
 - Markdown under docs, the README, contributing and security guides, and explicitly listed PR metadata and triage files need only the shared checks.
 - Desktop source, Rust tests and `scripts/tests/desktop_*.py` select Linux x64, Windows x64 and macOS Apple silicon. These jobs run workspace tests and Clippy on the CI profile. Linux and macOS also execute real playback tests. The Python desktop drivers select this scope but require a separate interactive debug-bridge run.
-- Apple app and home-loading changes select both simulator jobs, including iPhone, iPad, Apple TV, the optimized Swift host check and AppKit icon tests. Changes to the Apple build runner, XcodeGen installer or codec builder also require unsigned iOS and tvOS device compiles. The shared XCTest and JUnit results checker selects Apple simulator and Android jobs.
+- Apple app and home-loading changes select all three simulator jobs, including iPhone, iPad, Apple TV, the optimized Swift host check and AppKit icon tests. Changes to the Apple build runner, XcodeGen installer or codec builder also require unsigned iOS and tvOS device compiles. The shared XCTest and JUnit results checker selects Apple simulator and Android jobs.
 - Android changes, including Java/Gradle action pin updates and accompanying credits, select host unit tests, debug lint, resolved dependency verification and both Android 13 (API 33) and Android 16 (API 36) emulators.
 - Mixed app changes select the union of those checks. Shared core source and tests select all three app families at this PR coverage level.
 
@@ -36,7 +36,7 @@ For a partial nightly, the aggregate verifies the selected CI scope and requires
 
 New PR updates supersede earlier runs for the same PR. Manual dispatches, reruns and release calls use their own run IDs so they can finish independently.
 
-Full CI requests five macOS runners per run. Two run desktop checks, two run simulators, and one compiles both unsigned device applications sequentially. Overlapping workflows can still queue. Linux x64 and Apple silicon desktop jobs run playback checks in the tested workspace and retain separate media evidence.
+Full CI requests five macOS runners per run. One runs desktop checks, three run simulators, and one compiles both unsigned device applications sequentially. Overlapping workflows can still queue. Linux x64 and Apple silicon desktop jobs run playback checks in the tested workspace and retain separate media evidence.
 
 Platform jobs restore Rust dependencies on every run. Successful jobs save these caches during manual CI on main and scheduled nightly checks of the same main revision. Release packaging reads the corresponding CI entries and rebuilds stamped application artifacts. Only main CI builds can write Gradle caches. Among emulator jobs, only API 36 writes the shared cache. Both Android emulator jobs assemble the app and test APKs before starting the emulator to keep native compilation and dexing out of the device session. They build the same x86_64 Rust target, so API 36 writes the shared entry.
 
@@ -46,7 +46,9 @@ The RustSec job caches only its pinned executable by runner, architecture, toolc
 
 ## Evidence and isolation
 
-iPhone and iPad run sequentially on one runner. The iPhone step builds the Release scheme for testing and requires exactly one test specification before signaling readiness. Each family runs that specification with `test-without-building`, with its own simulator, XCTest summary and result bundle. If Xcode exits with status 65 and the XCTest summary reports only an iOS app launch timeout, CI runs the same test specification once more on a fresh simulator of the same family. Both attempts retain their logs, summaries and result bundles. Assertion failures, crashes and empty test results fail the job without a retry. The iPad step builds independently if readiness was never signaled. Older release sources continue to use their own checked-in build scripts. Simulator optimization and scheme coverage settings remain unchanged.
+UniFFI reads the target archive directly. The tvOS job runs the optimized macOS host check alongside Xcode after binding generation. Only this check needs the host library. Both results are required.
+
+iPhone and iPad run concurrently on separate macOS runners to keep simulator startup from stalling the other family's UI queries. Both restore the same Rust, Swift package and codec caches. Only the iPhone job saves the shared simulator caches on eligible main runs. Each family builds its own Release scheme for testing and requires exactly one test specification. A simulator boot timeout (exit 60) gets one retry on a fresh device. Other boot errors fail immediately. Each family runs that specification with `test-without-building`, with its own simulator, XCTest summary and result bundle. If Xcode exits with status 65 and the XCTest summary reports only an iOS app launch timeout, CI runs the same test specification once more on a fresh simulator of the same family. Both attempts retain their logs, summaries and result bundles. Assertion failures, crashes and empty test results fail the job without a retry. Older release sources continue to use their own checked-in build scripts. Simulator optimization and scheme coverage settings remain unchanged.
 
 Native Apple tests create a new simulator and remove only that simulator when finished. Result bundles, logs, JUnit reports, and desktop archives use unique job artifact names with seven-day retention.
 

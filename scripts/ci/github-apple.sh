@@ -30,23 +30,43 @@ mkdir -p "$out" "$build_root"
   git rev-parse HEAD
 } > "$out/toolchain.txt"
 
-# Only the second family in this job can reuse the exact same SDK and target.
-reuse_ios=false
-if [[ "$platform:$mode:$family" == iOS:simulator:iPad && "${CINLUM_REUSE_IOS_SIM:-}" == true ]]; then
-  reuse_ios=true
-else
-  xcodegen_bin="$(bash scripts/ci/github-xcodegen.sh)"
-
-  rustup target add "$rust_target"
-  cargo build --locked -p cinlum-core --release
-  mkdir -p apps/apple/Shared/Generated
-  cargo run --locked --profile ci -p uniffi-bindgen -- generate \
-    --library target/release/libcinlum_core.dylib --language swift \
-    --out-dir apps/apple/Shared/Generated
-  # The host check exercises shared Swift code. Keep it off the two-family job.
-  if [[ "$platform:$mode" == tvOS:simulator ]]; then
-    bash scripts/check-home-loading.sh
-  fi
+if [[ "$mode" == simulator ]]; then
+  cleanup() {
+    [[ -n "${simulator:-}" ]] || return 0
+    xcrun simctl shutdown "$simulator" >/dev/null 2>&1 || true
+    xcrun simctl delete "$simulator" >/dev/null 2>&1 || true
+  }
+  start_simulator() {
+    local status boot_attempt
+    for boot_attempt in 1 2; do
+      simulator="$(python3 scripts/ci/github-simulator.py "$platform" "$family")"
+      if xcrun simctl boot "$simulator"; then
+        destination=(-destination "platform=$platform Simulator,id=$simulator" -destination-timeout 120)
+        return 0
+      else
+        status=$?
+      fi
+      # Darwin ETIMEDOUT: launchd_sim can fail to bind a new session.
+      if [[ "$status" != 60 || "$boot_attempt" != 1 ]]; then
+        return "$status"
+      fi
+      echo "::warning::Boot timed out on $family. Retrying once on a fresh simulator."
+      cleanup
+      simulator=""
+    done
+  }
+  simulator=""
+  host_pid=""
+  finish() {
+    local result=$? host_result=0
+    cleanup
+    if [[ -n "$host_pid" ]]; then
+      wait "$host_pid" || host_result=$?
+      if [[ "$result" == 0 ]]; then result=$host_result; fi
+    fi
+    exit "$result"
+  }
+  trap finish EXIT
 fi
 
 # Clang rejects multiple Apple deployment-target variables in one environment.
@@ -56,10 +76,26 @@ if [[ "$platform" == iOS ]]; then
 else
   export TVOS_DEPLOYMENT_TARGET=17.0
 fi
-if [[ "$reuse_ios" != true ]]; then
-  cargo rustc --locked --lib --crate-type staticlib -p cinlum-core --release --target "$rust_target"
-  (cd apps/apple && "$xcodegen_bin" generate --spec project.yml)
+xcodegen_bin="$(bash scripts/ci/github-xcodegen.sh)"
+rustup target add "$rust_target"
+cargo rustc --locked --lib --crate-type staticlib -p cinlum-core --release --target "$rust_target"
+# UniFFI reads metadata directly from the target archive. Only the
+# optimized macOS home-loading executable needs a host library.
+mkdir -p apps/apple/Shared/Generated
+cargo run --locked --profile ci -p uniffi-bindgen -- generate \
+  --library "target/$rust_target/release/libcinlum_core.a" --language swift \
+  --out-dir apps/apple/Shared/Generated
+if [[ "$platform:$mode" == tvOS:simulator ]]; then
+  # The host executable and Xcode read the same generated Swift sources
+  # but write to different build trees. finish waits for both checks.
+  (
+    unset TVOS_DEPLOYMENT_TARGET
+    cargo build --locked -p cinlum-core --release
+    bash scripts/check-home-loading.sh
+  ) &
+  host_pid=$!
 fi
+(cd apps/apple && "$xcodegen_bin" generate --spec project.yml)
 
 args=(
   -project apps/apple/Cinlum.xcodeproj -scheme "Cinlum-$platform"
@@ -69,35 +105,17 @@ args=(
   "CINLUM_CODEC_CACHE=$build_root/codecs"
 )
 if [[ "$mode" == simulator ]]; then
-  cleanup() {
-    [[ -n "${simulator:-}" ]] || return 0
-    xcrun simctl shutdown "$simulator" >/dev/null 2>&1 || true
-    xcrun simctl delete "$simulator" >/dev/null 2>&1 || true
-  }
-  start_simulator() {
-    simulator="$(python3 scripts/ci/github-simulator.py "$platform" "$family")"
-    xcrun simctl boot "$simulator"
-    destination=(-destination "platform=$platform Simulator,id=$simulator" -destination-timeout 120)
-  }
-  simulator=""
-  trap cleanup EXIT
   start_simulator
   test_args=("${args[@]}")
   action=test
   if [[ "$platform" == iOS ]]; then
-    if [[ "$reuse_ios" != true ]]; then
-      xcodebuild "${args[@]}" "${destination[@]}" build-for-testing 2>&1 | tee "$out/build.log"
-    fi
-    # Use the produced test specification directly. This avoids resolving
-    # packages, rerunning build phases or thinning assets for a new family.
+    xcodebuild "${args[@]}" "${destination[@]}" build-for-testing 2>&1 | tee "$out/build.log"
+    # A launch retry reuses this family's exact test products.
     shopt -s nullglob
     specs=("$derived_data"/Build/Products/*.xctestrun)
     [[ ${#specs[@]} == 1 ]] || { echo "Expected exactly one iOS test specification" >&2; exit 1; }
     test_args=(-xctestrun "${specs[0]}")
     action=test-without-building
-    if [[ "$family" == iPhone && -n "${GITHUB_OUTPUT:-}" ]]; then
-      echo "ios_sim_ready=true" >> "$GITHUB_OUTPUT"
-    fi
   fi
   for attempt in 1 2; do
     xcrun simctl bootstatus "$simulator" -b
