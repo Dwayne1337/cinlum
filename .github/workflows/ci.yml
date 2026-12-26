@@ -304,6 +304,7 @@ jobs:
             ${{ runner.temp }}/cinlum-apple-build/SourcePackages
             ${{ runner.temp }}/cinlum-xcodegen/*.zip
           key: apple-packages-${{ runner.arch }}-${{ steps.xcode.outputs.id }}-${{ hashFiles('apps/apple/project.yml', 'scripts/ci/github-xcodegen.sh') }}
+          restore-keys: apple-packages-${{ runner.arch }}-${{ steps.xcode.outputs.id }}-
       - &apple-codecs
         name: Restore supplemental iOS codec outputs
         if: env.CODEC_SDK != ''
@@ -312,6 +313,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/cinlum-apple-build/codecs
           key: codecs-${{ env.CODEC_SDK }}-${{ runner.arch }}-${{ steps.xcode.outputs.id }}-${{ hashFiles('scripts/apple-codecs.py', 'apps/apple/project.yml') }}
+          restore-keys: codecs-${{ env.CODEC_SDK }}-${{ runner.arch }}-${{ steps.xcode.outputs.id }}-
       - name: Test tvOS icon generation with AppKit
         if: matrix.platform == 'tvOS'
         run: |

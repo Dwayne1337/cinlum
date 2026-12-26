@@ -563,6 +563,8 @@ class AppleBuildReuse(unittest.TestCase):
             self.assertIn("test-without-building", first)
             self.assertIn("-xctestrun", first)
             self.assertIn("cargo rustc", first)
+            self.assertIn("--library target/aarch64-apple-ios-sim/release/libcinlum_core.a", first)
+            self.assertNotIn("cargo build", first)
             self.assertEqual(output.read_text(), "ios_sim_ready=true\n")
             parallel = run("iOS", "simulator", "iPhone", CINLUM_PARALLEL_IPAD="true")
             self.assertEqual(parallel.count("build-for-testing"), 1)
@@ -586,6 +588,7 @@ class AppleBuildReuse(unittest.TestCase):
             tv = run("tvOS", "simulator", "AppleTV", "true")
             self.assertIn("cargo rustc", tv)
             self.assertIn("home", tv)
+            self.assertIn("cargo build --locked -p cinlum-core --release", tv)
             self.assertIn("cargo rustc", run("iOS", "device", "device", "true"))
 
 

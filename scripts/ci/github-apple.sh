@@ -34,18 +34,58 @@ mkdir -p "$out" "$build_root"
 reuse_ios=false
 if [[ "$platform:$mode:$family" == iOS:simulator:iPad && "${CINLUM_REUSE_IOS_SIM:-}" == true ]]; then
   reuse_ios=true
-else
-  xcodegen_bin="$(bash scripts/ci/github-xcodegen.sh)"
+fi
 
-  rustup target add "$rust_target"
-  cargo build --locked -p cinlum-core --release
-  mkdir -p apps/apple/Shared/Generated
-  cargo run --locked --profile ci -p uniffi-bindgen -- generate \
-    --library target/release/libcinlum_core.dylib --language swift \
-    --out-dir apps/apple/Shared/Generated
-  # The host check exercises shared Swift code. Keep it off the two-family job.
-  if [[ "$platform:$mode" == tvOS:simulator ]]; then
-    bash scripts/check-home-loading.sh
+if [[ "$mode" == simulator ]]; then
+  cleanup() {
+    [[ -n "${simulator:-}" ]] || return 0
+    xcrun simctl shutdown "$simulator" >/dev/null 2>&1 || true
+    xcrun simctl delete "$simulator" >/dev/null 2>&1 || true
+  }
+  boot() {
+    local id
+    id="$(python3 scripts/ci/github-simulator.py "$platform" "$1")"
+    printf '%s\n' "$id" > "$2"
+    xcrun simctl boot "$id"
+  }
+  start_simulator() {
+    simulator="$(python3 scripts/ci/github-simulator.py "$platform" "$family")"
+    xcrun simctl boot "$simulator"
+    destination=(-destination "platform=$platform Simulator,id=$simulator" -destination-timeout 120)
+  }
+  simulator=""
+  ipad_pid=""
+  boot_pid=""
+  boot_dir="$(mktemp -d "$build_root/boot.XXXXXX")"
+  finish() {
+    local result=$? ipad_result=0
+    if [[ -n "$boot_pid" ]]; then wait "$boot_pid" || true; fi
+    if [[ -z "$simulator" && -s "$boot_dir/primary" ]]; then simulator="$(cat "$boot_dir/primary")"; fi
+    cleanup
+    if [[ -z "$ipad_pid" && -s "$boot_dir/ipad" ]]; then
+      simulator="$(cat "$boot_dir/ipad")"
+      cleanup
+    fi
+    if [[ -n "$ipad_pid" ]]; then
+      wait "$ipad_pid" || ipad_result=$?
+      if [[ "$result" == 0 ]]; then result=$ipad_result; fi
+    fi
+    rm -rf "$boot_dir"
+    exit "$result"
+  }
+  trap finish EXIT
+  # Start CoreSimulator while Cargo is busy. The child takes ownership of
+  # the second simulator only once the shared test products are ready.
+  if [[ "$reuse_ios" == true && -n "${CINLUM_BOOTED_IPAD:-}" ]]; then
+    simulator="$CINLUM_BOOTED_IPAD"
+  else
+    (
+      boot "$family" "$boot_dir/primary"
+      if [[ "$family" == iPhone && "${CINLUM_PARALLEL_IPAD:-}" == true && -n "${GITHUB_OUTPUT:-}" ]]; then
+        boot iPad "$boot_dir/ipad"
+      fi
+    ) &
+    boot_pid=$!
   fi
 fi
 
@@ -57,7 +97,22 @@ else
   export TVOS_DEPLOYMENT_TARGET=17.0
 fi
 if [[ "$reuse_ios" != true ]]; then
+  xcodegen_bin="$(bash scripts/ci/github-xcodegen.sh)"
+  rustup target add "$rust_target"
   cargo rustc --locked --lib --crate-type staticlib -p cinlum-core --release --target "$rust_target"
+  # UniFFI reads metadata directly from the target archive. Only the
+  # optimized macOS home-loading executable needs a host library.
+  mkdir -p apps/apple/Shared/Generated
+  cargo run --locked --profile ci -p uniffi-bindgen -- generate \
+    --library "target/$rust_target/release/libcinlum_core.a" --language swift \
+    --out-dir apps/apple/Shared/Generated
+  if [[ "$platform:$mode" == tvOS:simulator ]]; then
+    (
+      unset TVOS_DEPLOYMENT_TARGET
+      cargo build --locked -p cinlum-core --release
+      bash scripts/check-home-loading.sh
+    )
+  fi
   (cd apps/apple && "$xcodegen_bin" generate --spec project.yml)
 fi
 
@@ -69,29 +124,12 @@ args=(
   "CINLUM_CODEC_CACHE=$build_root/codecs"
 )
 if [[ "$mode" == simulator ]]; then
-  cleanup() {
-    [[ -n "${simulator:-}" ]] || return 0
-    xcrun simctl shutdown "$simulator" >/dev/null 2>&1 || true
-    xcrun simctl delete "$simulator" >/dev/null 2>&1 || true
-  }
-  start_simulator() {
-    simulator="$(python3 scripts/ci/github-simulator.py "$platform" "$family")"
-    xcrun simctl boot "$simulator"
-    destination=(-destination "platform=$platform Simulator,id=$simulator" -destination-timeout 120)
-  }
-  simulator=""
-  ipad_pid=""
-  finish() {
-    local result=$? ipad_result=0
-    cleanup
-    if [[ -n "$ipad_pid" ]]; then
-      wait "$ipad_pid" || ipad_result=$?
-      if [[ "$result" == 0 ]]; then result=$ipad_result; fi
-    fi
-    exit "$result"
-  }
-  trap finish EXIT
-  start_simulator
+  if [[ -n "$boot_pid" ]]; then
+    wait "$boot_pid"
+    boot_pid=""
+    simulator="$(cat "$boot_dir/primary")"
+  fi
+  destination=(-destination "platform=$platform Simulator,id=$simulator" -destination-timeout 120)
   test_args=("${args[@]}")
   action=test
   if [[ "$platform" == iOS ]]; then
@@ -110,7 +148,8 @@ if [[ "$mode" == simulator ]]; then
       # Both processes read the completed test products. Each owns its own
       # simulator, timeout retry, logs and result bundles.
       if [[ "${CINLUM_PARALLEL_IPAD:-}" == true ]]; then
-        CINLUM_REUSE_IOS_SIM=true CINLUM_APPLE_DERIVED_DATA="$derived_data" \
+        CINLUM_BOOTED_IPAD="$(cat "$boot_dir/ipad")" CINLUM_REUSE_IOS_SIM=true \
+          CINLUM_APPLE_DERIVED_DATA="$derived_data" \
           bash scripts/ci/github-apple.sh iOS simulator iPad &
         ipad_pid=$!
         echo "ipad_started=true" >> "$GITHUB_OUTPUT"
