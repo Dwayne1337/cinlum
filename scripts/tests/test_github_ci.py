@@ -566,10 +566,38 @@ class AppleBuildReuse(unittest.TestCase):
             self.assertIn("--library target/aarch64-apple-ios-sim/release/libcinlum_core.a", first)
             self.assertNotIn("cargo build", first)
             self.assertEqual(output.read_text(), "ios_sim_ready=true\n")
-            parallel = run("iOS", "simulator", "iPhone", CINLUM_PARALLEL_IPAD="true")
-            self.assertEqual(parallel.count("build-for-testing"), 1)
-            self.assertEqual(parallel.count("test-without-building"), 2)
-            self.assertEqual(parallel.count("verified"), 2)
+            # Simulate the second simulator timing out during boot. The iPhone
+            # must still run once, and only the failed iPad may be replaced.
+            (ci / "github-simulator.py").write_text(
+                "import sys, pathlib\n"
+                "print(sys.argv[2] + ('-retry' if pathlib.Path('replaced').exists() else ''))\n")
+            (root / "xcrun").write_text(textwrap.dedent("""\
+                #!/bin/sh
+                case "$1 $2 $3" in
+                  "simctl boot iPad") echo boot-iPad; exit "${BOOT_ERROR:-0}" ;;
+                  "simctl boot iPad-retry") exit "${RETRY_ERROR:-0}" ;;
+                  "simctl delete iPad") touch replaced ;;
+                esac
+                if [ "$1 $2" = "simctl delete" ]; then echo "$3" >> deleted; fi
+            """))
+            for code, retry, expected in (("60", "0", 0), ("60", "60", 60), ("2", "0", 2)):
+                with self.subTest(boot=code, retry=retry):
+                    (root / "replaced").unlink(missing_ok=True)
+                    (root / "deleted").write_text("")
+                    try:
+                        log = run("iOS", "simulator", "iPhone", CINLUM_PARALLEL_IPAD="true",
+                                  BOOT_ERROR=code, RETRY_ERROR=retry)
+                        self.assertEqual(expected, 0)
+                    except subprocess.CalledProcessError as error:
+                        self.assertEqual(error.returncode, expected)
+                        log = error.output
+                    self.assertLess(log.index("build-for-testing"), log.index("boot-iPad"))
+                    self.assertEqual(log.count("build-for-testing"), 1)
+                    self.assertEqual(log.count("test-without-building"), 1 if expected else 2)
+                    self.assertEqual(log.count("verified"), 1 if expected else 2)
+                    devices = ["iPhone", "iPad"] + (["iPad-retry"] if code == "60" else [])
+                    self.assertCountEqual((root / "deleted").read_text().splitlines(), devices)
+            (root / "replaced").unlink(missing_ok=True)
             self.assertIn("ipad_started=true", output.read_text())
             self.assertIn("steps.first.outputs.ipad_started != 'true'", workflow_job(SourceToolchain.ci, "apple-simulator"))
             for family in ("iPad", "iPhone"):

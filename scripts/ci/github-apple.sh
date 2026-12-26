@@ -42,51 +42,37 @@ if [[ "$mode" == simulator ]]; then
     xcrun simctl shutdown "$simulator" >/dev/null 2>&1 || true
     xcrun simctl delete "$simulator" >/dev/null 2>&1 || true
   }
-  boot() {
-    local id
-    id="$(python3 scripts/ci/github-simulator.py "$platform" "$1")"
-    printf '%s\n' "$id" > "$2"
-    xcrun simctl boot "$id"
-  }
   start_simulator() {
-    simulator="$(python3 scripts/ci/github-simulator.py "$platform" "$family")"
-    xcrun simctl boot "$simulator"
-    destination=(-destination "platform=$platform Simulator,id=$simulator" -destination-timeout 120)
+    local status boot_attempt
+    for boot_attempt in 1 2; do
+      simulator="$(python3 scripts/ci/github-simulator.py "$platform" "$family")"
+      if xcrun simctl boot "$simulator"; then
+        destination=(-destination "platform=$platform Simulator,id=$simulator" -destination-timeout 120)
+        return 0
+      else
+        status=$?
+      fi
+      # Darwin ETIMEDOUT: launchd_sim can fail to bind a new session.
+      if [[ "$status" != 60 || "$boot_attempt" != 1 ]]; then
+        return "$status"
+      fi
+      echo "::warning::Boot timed out on $family. Retrying once on a fresh simulator."
+      cleanup
+      simulator=""
+    done
   }
   simulator=""
   parallel_pid=""
-  boot_pid=""
-  boot_dir="$(mktemp -d "$build_root/boot.XXXXXX")"
   finish() {
     local result=$? parallel_result=0
-    if [[ -n "$boot_pid" ]]; then wait "$boot_pid" || true; fi
-    if [[ -z "$simulator" && -s "$boot_dir/primary" ]]; then simulator="$(cat "$boot_dir/primary")"; fi
     cleanup
-    if [[ -s "$boot_dir/ipad" && -z "$parallel_pid" ]]; then
-      simulator="$(cat "$boot_dir/ipad")"
-      cleanup
-    fi
     if [[ -n "$parallel_pid" ]]; then
       wait "$parallel_pid" || parallel_result=$?
       if [[ "$result" == 0 ]]; then result=$parallel_result; fi
     fi
-    rm -rf "$boot_dir"
     exit "$result"
   }
   trap finish EXIT
-  # Start CoreSimulator while Cargo is busy. The child takes ownership of
-  # the second simulator only once the shared test products are ready.
-  if [[ "$reuse_ios" == true && -n "${CINLUM_BOOTED_IPAD:-}" ]]; then
-    simulator="$CINLUM_BOOTED_IPAD"
-  else
-    (
-      boot "$family" "$boot_dir/primary"
-      if [[ "$family" == iPhone && "${CINLUM_PARALLEL_IPAD:-}" == true && -n "${GITHUB_OUTPUT:-}" ]]; then
-        boot iPad "$boot_dir/ipad"
-      fi
-    ) &
-    boot_pid=$!
-  fi
 fi
 
 # Clang rejects multiple Apple deployment-target variables in one environment.
@@ -127,12 +113,9 @@ args=(
   "CINLUM_CODEC_CACHE=$build_root/codecs"
 )
 if [[ "$mode" == simulator ]]; then
-  if [[ -n "$boot_pid" ]]; then
-    wait "$boot_pid"
-    boot_pid=""
-    simulator="$(cat "$boot_dir/primary")"
-  fi
-  destination=(-destination "platform=$platform Simulator,id=$simulator" -destination-timeout 120)
+  # Each process boots only its own simulator. In particular, iPad startup
+  # must not block the shared build or the iPhone test run.
+  start_simulator
   test_args=("${args[@]}")
   action=test
   if [[ "$platform" == iOS ]]; then
@@ -151,8 +134,7 @@ if [[ "$mode" == simulator ]]; then
       # Both processes read the completed test products. Each owns its own
       # simulator, timeout retry, logs and result bundles.
       if [[ "${CINLUM_PARALLEL_IPAD:-}" == true ]]; then
-        CINLUM_BOOTED_IPAD="$(cat "$boot_dir/ipad")" CINLUM_REUSE_IOS_SIM=true \
-          CINLUM_APPLE_DERIVED_DATA="$derived_data" \
+        CINLUM_REUSE_IOS_SIM=true CINLUM_APPLE_DERIVED_DATA="$derived_data" \
           bash scripts/ci/github-apple.sh iOS simulator iPad &
         parallel_pid=$!
         echo "ipad_started=true" >> "$GITHUB_OUTPUT"
