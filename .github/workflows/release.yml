@@ -210,7 +210,9 @@ jobs:
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: desktop-${{ matrix.runner }}
+          # Only macOS still builds bundles in the desktop job, whose cache includes its job ID.
+          add-job-id-key: ${{ runner.os == 'macOS' }}
+          key: desktop-${{ matrix.runner }}
           save-if: 'false'
       - name: Stamp this release only
         shell: bash

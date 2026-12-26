@@ -12,7 +12,7 @@ Pull requests always run source quality (including the Python automation tests a
 
 **Request full coverage** by applying the `full-ci` label before a push or reopening the PR. CI reads labels on open, synchronize and reopen. A label edit by itself does not start or supersede a required check. The managed label catalog syncs on main. Unrecognized paths, shared build tooling, Cargo manifests and lockfiles, standalone credits, empty diffs and failed comparisons also select the complete gate. Only PR events can use the reduced checks.
 
-Desktop bundle checks run alongside tests on separate runners with a dedicated release-profile cache. The complete gate adds desktop Linux ARM64, production packaging and archive checks on all four desktop runners, unsigned Apple device builds, Android release lint and both release ABIs. When a PR uses the smaller matrix, the next scheduled nightly may be the first run to exercise these checks. Use full coverage before merging changes sensitive to architecture, optimization or packaging.
+Windows and Linux bundle checks run alongside tests on separate runners with a dedicated release-profile cache. macOS installs playback tools during workspace checks and verifies the bundle on the same runner. The complete gate adds desktop Linux ARM64, production packaging and archive checks on all four desktop runners, unsigned Apple device builds, Android release lint and both release ABIs. When a PR uses the smaller matrix, the next scheduled nightly may be the first run to exercise these checks. Use full coverage before merging changes sensitive to architecture, optimization or packaging.
 
 | Job | Platforms / tools | What it verifies |
 | --- | --- | --- |
@@ -36,7 +36,7 @@ For a partial nightly, the aggregate verifies the selected CI scope and requires
 
 New PR updates supersede earlier runs for the same PR. Manual dispatches, reruns and release calls use their own run IDs so they can finish independently.
 
-Full CI requests five macOS runners per run. Two run desktop checks, two run simulators, and one compiles both unsigned device applications sequentially. Overlapping workflows can still queue. Linux x64 and Apple silicon desktop jobs run playback checks in the tested workspace and retain separate media evidence.
+Full CI requests four macOS runners per run. One runs desktop checks, two run simulators, and one compiles both unsigned device applications sequentially. Overlapping workflows can still queue. Linux x64 and Apple silicon desktop jobs run playback checks in the tested workspace and retain separate media evidence.
 
 Platform jobs restore Rust dependencies on every run. Successful jobs save these caches during manual CI on main and scheduled nightly checks of the same main revision. Release packaging reads the corresponding CI entries and rebuilds stamped application artifacts. Only main CI builds can write Gradle caches. Among emulator jobs, only API 36 writes the shared cache. Both Android emulator jobs assemble the app and test APKs before starting the emulator to keep native compilation and dexing out of the device session. They build the same x86_64 Rust target, so API 36 writes the shared entry.
 

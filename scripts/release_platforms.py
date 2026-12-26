@@ -153,8 +153,12 @@ def plan(platforms: list[str], *, pull_request: bool = False) -> dict:
         elif item["platform"].split("-")[0] not in selected:
             continue
         desktop.append({**item, "media": item["platform"] in ("linux-x64", "macos-arm64")})
+    # Keep macOS packaging on the test runner to avoid another Apple queue.
+    bundles = [] if fast else [row for row in desktop if row["platform"] != "macos-arm64"]
     return {
         "desktop_matrix": {"include": desktop},
+        "bundle_matrix": {"include": bundles},
+        "has_bundles": bool(bundles),
         "android_apis": [33, 36],
         "has_desktop": bool(desktop),
         "has_android": "android" in selected,
@@ -170,8 +174,8 @@ def required_ci_jobs(platforms: list[str], *, pull_request: bool = False) -> set
     required = {"dependency-audit", "plan", "quality"}
     if scope["has_desktop"]:
         required.add("desktop")
-        if not scope["fast"]:
-            required.add("desktop-package")
+    if scope["has_bundles"]:
+        required.add("desktop-package")
     if scope["has_apple"]:
         required.add("apple-simulator")
     if scope["has_apple_device"]:
