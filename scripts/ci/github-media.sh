@@ -21,7 +21,9 @@ tests=(
 )
 for test_name in "${tests[@]}"; do
   log="$out/${test_name##*::}.log"
-  cargo test -p cinlum-desktop --bin cinlum --locked --profile ci "$test_name" -- \
+  # Match the workspace feature set from the preceding test build while
+  # selecting just the desktop harness and the exact ignored fixture.
+  cargo test --workspace --bin cinlum --locked --profile ci "$test_name" -- \
     --ignored --exact --test-threads=1 --nocapture --color never 2>&1 | tee "$log"
   python3 - "$log" <<'PY'
 from pathlib import Path
