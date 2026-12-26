@@ -116,6 +116,10 @@ class SelectionTests(unittest.TestCase):
                 self.assertIn("quality", jobs)
                 self.assertIn("dependency-audit", jobs)
                 self.assertEqual("desktop" in jobs, bool(actual_desktop))
+                bundles = [row for row in rows if row["platform"] != "macos-arm64"]
+                self.assertEqual(plan["bundle_matrix"], {"include": bundles})
+                self.assertEqual(plan["has_bundles"], bool(bundles))
+                self.assertEqual("desktop-package" in jobs, bool(bundles))
                 self.assertIn("plan", jobs)
                 self.assertEqual("android" in jobs, "android" in selection)
                 self.assertEqual("android-emulator" in jobs, "android" in selection)

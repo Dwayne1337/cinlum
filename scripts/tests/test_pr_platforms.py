@@ -102,6 +102,8 @@ class PullRequestScopeTests(unittest.TestCase):
             for scopes in itertools.combinations(platforms.PR_SCOPES, count):
                 plan = platforms.plan(list(scopes), pull_request=True)
                 self.assertTrue(plan["fast"])
+                self.assertFalse(plan["has_bundles"])
+                self.assertEqual(plan["bundle_matrix"], {"include": []})
                 rows = plan["desktop_matrix"]["include"]
                 self.assertEqual([row["runner"] for row in rows],
                                  ["ubuntu-24.04", "windows-2025", "macos-26"] if "desktop" in scopes else [])

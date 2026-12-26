@@ -44,7 +44,7 @@ class SourceToolchain(unittest.TestCase):
         self.assertIn("value: ${{ jobs.plan.outputs.rust_toolchain }}", self.ci)
         self.assertIn("ref: ${{ needs.prepare.outputs.sha }}", workflow_job(self.release, "checks"))
         for workflow, dependency, jobs in (
-            (self.ci, "plan", ["quality", "desktop", "apple-simulator",
+            (self.ci, "plan", ["quality", "desktop", "desktop-package", "apple-simulator",
                                  "apple-device", "android", "android-emulator"]),
             (self.release, "checks", ["desktop", "android", "source", "publish"]),
         ):
@@ -101,13 +101,41 @@ class WorkflowQueues(unittest.TestCase):
         self.assertIn("!contains(github.event.pull_request.labels.*.name, 'full-ci')", plan)
         self.assertIn('if [[ -n "$PR_BASE" ]]', plan)
         desktop = workflow_job(ci, "desktop")
-        self.assertEqual(desktop.count("if: needs.plan.outputs.fast == 'false'"), 3)
+        package = workflow_job(ci, "desktop-package")
+        self.assertIn("needs: plan\n", package)
+        self.assertIn("if: needs.plan.outputs.has_bundles == 'true'", package)
+        self.assertIn("fromJSON(needs.plan.outputs.bundle_matrix)", package)
+        self.assertIn("Build and verify Linux release bundle", package)
+        self.assertIn("Build and verify Windows release bundle", package)
+        self.assertIn("Build and verify macOS release bundle", desktop)
+        self.assertEqual(desktop.count("if: needs.plan.outputs.fast == 'false' && runner.os == 'macOS'"), 2)
+        self.assertIn("brew install mpv ffmpeg &", desktop)
+        self.assertLess(desktop.index('wait "$media_pid"\n'), desktop.index("bash scripts/ci/github-media.sh"))
         self.assertIn("if: matrix.media\n        run: bash scripts/ci/github-media.sh", desktop)
         self.assertIn("needs.plan.outputs.has_apple_device == 'true'", workflow_job(ci, "apple-device"))
         self.assertIn("fromJSON(needs.plan.outputs.android_apis)", workflow_job(ci, "android-emulator"))
         self.assertIn("python3 scripts/android-credits.py --check", workflow_job(ci, "android"))
-        self.assertIn("needs: [dependency-audit, plan, quality, desktop, apple-simulator, apple-device, "
+        self.assertIn("needs: [dependency-audit, plan, quality, desktop, desktop-package, apple-simulator, apple-device, "
                       "android, android-emulator]", workflow_job(ci, "required"))
+
+    def test_desktop_checks_propagate_brew_and_cargo_failures(self):
+        job = workflow_job(SourceToolchain.ci, "desktop")
+        step = job.split("      - name: Run workspace tests and Clippy", 1)[1].split("\n      - ", 1)[0]
+        command = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        stubs = """
+            brew() { echo installing; return "$BREW_STATUS"; }
+            cargo() { echo "$1"; return "$CARGO_STATUS"; }
+        """
+        for install, brew, cargo, expected in (
+            ("true", 0, 0, 0), ("true", 17, 0, 17), ("true", 0, 19, 19), ("false", 17, 0, 0),
+        ):
+            with self.subTest(install=install, brew=brew, cargo=cargo):
+                result = subprocess.run(["bash", "-eo", "pipefail", "-c", stubs + command],
+                                        env={**os.environ, "INSTALL_MEDIA": install, "BREW_STATUS": str(brew),
+                                             "CARGO_STATUS": str(cargo)}, text=True, capture_output=True)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                self.assertEqual("installing" in result.stdout, install == "true")
+                self.assertEqual("clippy" in result.stdout, cargo == 0)
 
     def test_ci_skips_pushes_and_limits_shared_cache_writes(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
@@ -119,6 +147,16 @@ class WorkflowQueues(unittest.TestCase):
         self.assertIn("github.event_name == 'workflow_dispatch' && !inputs.ref", ci)
         self.assertIn("github.event_name == 'schedule' && inputs.ref == github.sha", ci)
         self.assertNotIn("'push'", ci)
+
+    def test_desktop_bundles_share_only_the_release_profile_cache(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        release = (ROOT / ".github/workflows/release.yml").read_text()
+        # Windows and Linux share the unsuffixed package cache. macOS keeps the job suffix.
+        key = "key: desktop-${{ matrix.runner }}"
+        self.assertIn("shared-" + key, workflow_job(ci, "desktop-package"))
+        self.assertIn("add-job-id-key: ${{ runner.os == 'macOS' }}", workflow_job(release, "desktop"))
+        self.assertIn(f"{key}\n          save-if: 'false'", workflow_job(release, "desktop"))
+        self.assertNotIn("shared-key:", workflow_job(ci, "desktop"))
 
     def test_release_packaging_consumes_ci_caches_without_publishing_them(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
