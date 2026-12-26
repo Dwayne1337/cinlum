@@ -61,6 +61,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
+      rust_toolchain: ${{ steps.rust.outputs.channel }}
       sha: ${{ steps.version.outputs.commit }}
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
@@ -137,6 +138,21 @@ jobs:
               with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
                   print("paused=true", file=output)
           PY
+      - name: Read the Rust pin from the frozen candidate
+        id: rust
+        if: steps.version.outputs.should_release == 'true' && steps.access.outputs.paused != 'true'
+        env:
+          CANDIDATE: ${{ steps.version.outputs.commit }}
+        run: |
+          python3 -I - <<'PYTHON'
+          import os, re, subprocess, tomllib
+          source = subprocess.check_output(["git", "show", os.environ["CANDIDATE"] + ":rust-toolchain.toml"])
+          channel = tomllib.loads(source.decode())["toolchain"]["channel"]
+          if not isinstance(channel, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", channel):
+              raise SystemExit("rust-toolchain.toml must pin an exact Rust version")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"channel={channel}", file=output)
+          PYTHON
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: candidate-metadata
@@ -163,15 +179,15 @@ jobs:
 
   desktop:
     name: Package ${{ matrix.platform }}
-    needs: [prepare, checks]
-    if: needs.prepare.outputs.has_desktop == 'true'
+    needs: prepare
+    if: needs.prepare.outputs.should_release == 'true' && needs.prepare.outputs.has_desktop == 'true'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare.outputs.desktop_matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     env:
-      RUSTUP_TOOLCHAIN: ${{ needs.checks.outputs.rust_toolchain }}
+      RUSTUP_TOOLCHAIN: ${{ needs.prepare.outputs.rust_toolchain }}
       RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
       RELEASE_BUILD: ${{ needs.prepare.outputs.build }}
       RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
@@ -358,11 +374,12 @@ jobs:
 
   source:
     name: Corresponding source and locked dependency sources
-    needs: [prepare, checks]
+    needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      RUSTUP_TOOLCHAIN: ${{ needs.checks.outputs.rust_toolchain }}
+      RUSTUP_TOOLCHAIN: ${{ needs.prepare.outputs.rust_toolchain }}
       RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
       RELEASE_BUILD: ${{ needs.prepare.outputs.build }}
       RELEASE_SHA: ${{ needs.prepare.outputs.sha }}

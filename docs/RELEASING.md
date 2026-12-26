@@ -62,6 +62,8 @@ To start one manually:
 
 For a **macOS-only nightly**, leave **macos** checked and uncheck **windows**, **linux**, and **android**. The resulting downloads include the Apple silicon PKG installer, plus the required source and integrity files.
 
+Desktop installers and the source archive build alongside platform checks from the same frozen commit. A failed gate can leave workflow artifacts for inspection. Android signing and publication still require the gate to pass.
+
 A partial nightly runs only the selected OS-specific CI and packaging jobs, plus shared source, version, dependency and security checks. macOS/Linux playback jobs run only for the corresponding selected OS. The Apple mobile simulator/device checks run with the full selection only; iOS, iPadOS and tvOS are source-build targets, not downloadable release options. The matching complete source archive, manifest, checksums and attestations are always included. Release notes and the signed manifest explicitly record which platforms were built.
 
 Scheduled nightlies publish automatically with all platforms. Manual dispatch defaults to nightly, all platforms selected and Publish off.
