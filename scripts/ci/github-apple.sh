@@ -74,75 +74,79 @@ if [[ "$mode" == simulator ]]; then
   trap finish EXIT
 fi
 
-# Clang rejects multiple Apple deployment-target variables in one environment.
-unset MACOSX_DEPLOYMENT_TARGET IPHONEOS_DEPLOYMENT_TARGET TVOS_DEPLOYMENT_TARGET
-if [[ "$platform" == iOS ]]; then
-  export IPHONEOS_DEPLOYMENT_TARGET=17.0
+if [[ "$platform:$mode" == iOS:simulator && "${CINLUM_IOS_TEST_ONLY:-}" == true ]]; then
+  bash scripts/ci/github-ios-products.sh unpack "$derived_data/Build" "$out/toolchain.txt"
 else
-  export TVOS_DEPLOYMENT_TARGET=17.0
-fi
-xcodegen_bin="$(bash scripts/ci/github-xcodegen.sh)"
-mkdir -p apps/apple/Shared/Generated
-args=(
-  -project apps/apple/Cinlum.xcodeproj -scheme "Cinlum-$platform"
-  -configuration Release -sdk "$sdk" -derivedDataPath "$derived_data"
-  -clonedSourcePackagesDirPath "$build_root/SourcePackages"
-  CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
-  "CINLUM_CODEC_CACHE=$build_root/codecs"
-)
-if [[ "$platform:$mode" == iOS:simulator ]]; then
-  # Resolve the pinned MPVKit revision during Rust compilation, before
-  # simulator startup competes with package downloads and extraction.
-  (cd apps/apple && "$xcodegen_bin" generate --spec project.yml)
-  (
-    xcodebuild "${args[@]}" -resolvePackageDependencies 2>&1 | tee "$out/packages.log"
-  ) &
-  worker_pid=$!
-fi
-rustup target add "$rust_target"
-cargo rustc --locked --lib --crate-type staticlib -p cinlum-core --release --target "$rust_target"
-# UniFFI reads metadata directly from the target archive. Only the
-# optimized macOS home-loading executable needs a host library.
-cargo run --locked --profile ci -p uniffi-bindgen -- generate \
-  --library "target/$rust_target/release/libcinlum_core.a" --language swift \
-  --out-dir apps/apple/Shared/Generated
-if [[ "$platform:$mode" == iOS:simulator ]]; then
-  # Regenerate with the Swift bindings only after Xcode releases the project.
-  wait_for_worker
-  args+=(-skipPackageUpdates)
-elif [[ "$platform:$mode" == tvOS:simulator ]]; then
-  # The host executable and Xcode read the same generated Swift sources
-  # but write to different build trees. finish waits for both checks.
-  (
-    unset TVOS_DEPLOYMENT_TARGET
-    cargo build --locked -p cinlum-core --release
-    bash scripts/check-home-loading.sh
-  ) &
-  worker_pid=$!
-fi
-(cd apps/apple && "$xcodegen_bin" generate --spec project.yml)
-
-if [[ "$mode" == simulator ]]; then
+  # Clang rejects multiple Apple deployment-target variables in one environment.
+  unset MACOSX_DEPLOYMENT_TARGET IPHONEOS_DEPLOYMENT_TARGET TVOS_DEPLOYMENT_TARGET
   if [[ "$platform" == iOS ]]; then
-    # Build for the ARM64 simulator SDK while CoreSimulator creates and
-    # boots the specific device. A boot retry can change the destination.
+    export IPHONEOS_DEPLOYMENT_TARGET=17.0
+  else
+    export TVOS_DEPLOYMENT_TARGET=17.0
+  fi
+  xcodegen_bin="$(bash scripts/ci/github-xcodegen.sh)"
+  mkdir -p apps/apple/Shared/Generated
+  args=(
+    -project apps/apple/Cinlum.xcodeproj -scheme "Cinlum-$platform"
+    -configuration Release -sdk "$sdk" -derivedDataPath "$derived_data"
+    -clonedSourcePackagesDirPath "$build_root/SourcePackages"
+    CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
+    "CINLUM_CODEC_CACHE=$build_root/codecs"
+  )
+  if [[ "$platform:$mode" == iOS:simulator ]]; then
+    # Resolve the pinned MPVKit revision during Rust compilation, before
+    # simulator startup competes with package downloads and extraction.
+    (cd apps/apple && "$xcodegen_bin" generate --spec project.yml)
     (
-      xcodebuild "${args[@]}" -destination "generic/platform=iOS Simulator" \
-        ARCHS=arm64 build-for-testing 2>&1 | tee "$out/build.log"
+      xcodebuild "${args[@]}" -resolvePackageDependencies 2>&1 | tee "$out/packages.log"
     ) &
     worker_pid=$!
   fi
-  start_simulator
-  test_args=("${args[@]}")
-  action=test
-  if [[ "$platform" == iOS ]]; then
+  rustup target add "$rust_target"
+  cargo rustc --locked --lib --crate-type staticlib -p cinlum-core --release --target "$rust_target"
+  # UniFFI reads metadata directly from the target archive. Only the
+  # optimized macOS home-loading executable needs a host library.
+  cargo run --locked --profile ci -p uniffi-bindgen -- generate \
+    --library "target/$rust_target/release/libcinlum_core.a" --language swift \
+    --out-dir apps/apple/Shared/Generated
+  if [[ "$platform:$mode" == iOS:simulator ]]; then
+    # Regenerate with the Swift bindings only after Xcode releases the project.
     wait_for_worker
+    args+=(-skipPackageUpdates)
+  elif [[ "$platform:$mode" == tvOS:simulator ]]; then
+    # The host executable and Xcode read the same generated Swift sources
+    # but write to different build trees. finish waits for both checks.
+    (
+      unset TVOS_DEPLOYMENT_TARGET
+      cargo build --locked -p cinlum-core --release
+      bash scripts/check-home-loading.sh
+    ) &
+    worker_pid=$!
+  fi
+  (cd apps/apple && "$xcodegen_bin" generate --spec project.yml)
+
+  if [[ "$platform:$mode" == iOS:simulator ]]; then
+    xcodebuild "${args[@]}" -destination "generic/platform=iOS Simulator" \
+      ARCHS=arm64 build-for-testing 2>&1 | tee "$out/build.log"
+    if [[ "$family" == build ]]; then
+      bash scripts/ci/github-ios-products.sh pack "$derived_data/Build" "$out/toolchain.txt"
+      exit 0
+    fi
+  fi
+fi
+
+if [[ "$mode" == simulator ]]; then
+  start_simulator
+  if [[ "$platform" == iOS ]]; then
     # A launch retry reuses this family's exact test products.
     shopt -s nullglob
     specs=("$derived_data"/Build/Products/*.xctestrun)
     [[ ${#specs[@]} == 1 ]] || { echo "Expected exactly one iOS test specification" >&2; exit 1; }
     test_args=(-xctestrun "${specs[0]}")
     action=test-without-building
+  else
+    test_args=("${args[@]}")
+    action=test
   fi
   for attempt in 1 2; do
     xcrun simctl bootstatus "$simulator" -b

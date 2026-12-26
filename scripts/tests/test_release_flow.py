@@ -154,13 +154,13 @@ class ReleaseFlowTests(unittest.TestCase):
         for field, names in (
             ("has_desktop", {"desktop", "desktop-package"}),
             ("has_android", {"android", "android-emulator"}),
-            ("full", {"apple-simulator", "apple-device"}),
+            ("full", {"ios-build", "ios-tests", "apple-simulator", "apple-device"}),
         ):
             if json.loads(fields[field]):
                 required.update(names)
         jobs = {name: {"result": "success" if name in required else "skipped"} for name in (
             "dependency-audit", "plan", "quality", "desktop", "desktop-package",
-            "apple-simulator", "apple-device", "android", "android-emulator",
+            "ios-build", "ios-tests", "apple-simulator", "apple-device", "android", "android-emulator",
         )}
         result = subprocess.run(
             [sys.executable, str(ROOT / "scripts/release_platforms.py"), "verify-ci",

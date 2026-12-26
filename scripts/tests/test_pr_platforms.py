@@ -82,6 +82,8 @@ class PullRequestScopeTests(unittest.TestCase):
                                                         return_value="\0".join(paths).encode()):
                 self.assertEqual(pr.select("base"), selection)
                 required = shared | extra
+                if "apple" in selection:
+                    required.update(("ios-build", "ios-tests"))
                 self.assertEqual(platforms.required_ci_jobs(selection, pull_request=True), required)
                 jobs = {name: {"result": "success" if name in required else "skipped"}
                         for name in platforms.CI_JOBS}

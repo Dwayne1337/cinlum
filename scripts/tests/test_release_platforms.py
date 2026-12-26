@@ -120,7 +120,8 @@ class SelectionTests(unittest.TestCase):
                 self.assertIn("plan", jobs)
                 self.assertEqual("android" in jobs, "android" in selection)
                 self.assertEqual("android-emulator" in jobs, "android" in selection)
-                self.assertEqual("apple-simulator" in jobs, len(selection) == 4)
+                for job in ("ios-build", "ios-tests", "apple-simulator"):
+                    self.assertEqual(job in jobs, len(selection) == 4)
                 self.assertEqual("apple-device" in jobs, len(selection) == 4)
                 result = {job: {"result": "success" if job in jobs else "skipped"}
                           for job in platforms.CI_JOBS}

@@ -294,37 +294,32 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  apple-simulator:
-    name: ${{ matrix.platform }} (${{ matrix.family }} Simulator)
+  ios-build:
+    name: Build iOS simulator test products
     needs: plan
+    if: needs.plan.outputs.has_apple == 'true'
+    runs-on: macos-26
+    timeout-minutes: 90
     env:
       RUSTUP_TOOLCHAIN: ${{ needs.plan.outputs.rust_toolchain }}
-      CODEC_SDK: ${{ matrix.platform == 'iOS' && 'iphonesimulator' || '' }}
-    if: needs.plan.outputs.has_apple == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: iOS
-            family: iPhone
-          - platform: iOS
-            family: iPad
-          - platform: tvOS
-            family: AppleTV
-    runs-on: macos-26
-    timeout-minutes: 150
+      CODEC_SDK: iphonesimulator
+      APPLE_JOB: iOS-build
+    outputs:
+      products: ${{ steps.upload.outputs.artifact-id }}
+      legacy: ${{ steps.build.outputs.legacy }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - &apple-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
-      - name: Install pinned Rust tools
+      - &apple-rust
+        name: Install pinned Rust tools
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          # Both iOS jobs use the same Rust target. Keep the existing warm cache.
-          key: apple-${{ matrix.platform }}-${{ matrix.platform == 'iOS' && 'iPhone' || matrix.family }}
-          save-if: ${{ env.SAVE_MAIN_CACHE == 'true' && matrix.family != 'iPad' }}
+          shared-key: apple-iOS-iPhone-apple-simulator
+          save-if: ${{ env.SAVE_MAIN_CACHE == 'true' }}
       - &apple-toolchain
         name: Identify Xcode and iOS SDKs
         id: xcode
@@ -354,33 +349,44 @@ jobs:
           path: ${{ runner.temp }}/cinlum-apple-build/codecs
           key: codecs-${{ env.CODEC_SDK }}-${{ runner.arch }}-${{ steps.xcode.outputs.id }}-${{ hashFiles('scripts/apple-codecs.py', 'apps/apple/project.yml') }}
           restore-keys: codecs-${{ env.CODEC_SDK }}-${{ runner.arch }}-${{ steps.xcode.outputs.id }}-
-      - name: Test tvOS icon generation with AppKit
-        if: matrix.platform == 'tvOS'
-        run: |
-          swift --version
-          python3 -m unittest discover -s scripts/tests -p 'test_generate_icons.py' -v
-      - name: Build native libraries and execute XCTest
+      - name: Compile the Release test products once
+        id: build
         env:
-          CINLUM_TEST_PLATFORM: ${{ matrix.platform }}
-          CINLUM_TEST_FAMILY: ${{ matrix.family }}
-        run: bash scripts/ci/github-apple.sh "$CINLUM_TEST_PLATFORM" simulator "$CINLUM_TEST_FAMILY"
+          OLDER_SOURCE: ${{ inputs.ref != '' && inputs.ref != github.sha }}
+        run: |
+          if [[ "$OLDER_SOURCE" == true && ! -f scripts/ci/github-ios-products.sh ]]; then
+            echo "legacy=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          bash scripts/ci/github-apple.sh iOS simulator build
+      - name: Transfer the executable test products
+        id: upload
+        if: steps.build.outputs.legacy != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ios-products-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ios-tests.tar
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 7
       - name: Save pinned Apple packages and generator archive
-        if: matrix.family == 'iPhone' && env.SAVE_MAIN_CACHE == 'true' && steps.packages.outputs.cache-hit != 'true'
+        if: steps.build.outputs.legacy != 'true' && env.SAVE_MAIN_CACHE == 'true' && steps.packages.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: *package-paths
           key: ${{ steps.packages.outputs.cache-primary-key }}
       - name: Save supplemental iOS codec outputs
-        if: matrix.family == 'iPhone' && env.SAVE_MAIN_CACHE == 'true' && steps.codecs.outputs.cache-hit != 'true'
+        if: steps.build.outputs.legacy != 'true' && env.SAVE_MAIN_CACHE == 'true' && steps.codecs.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: &save-codec-inputs
           path: ${{ runner.temp }}/cinlum-apple-build/codecs
           key: ${{ steps.codecs.outputs.cache-primary-key }}
-      - name: Preserve XCTest result bundles and build logs
+      - &apple-logs
+        name: Preserve XCTest result bundles and build logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: apple-tests-${{ matrix.platform }}-${{ matrix.family }}
+          name: apple-tests-${{ env.APPLE_JOB }}-${{ github.run_attempt }}
           path: |
             target/apple-ci/**/*.xcresult
             target/apple-ci/**/*.log
@@ -388,6 +394,68 @@ jobs:
             target/apple-ci/**/toolchain.txt
           if-no-files-found: warn
           retention-days: 7
+
+  ios-tests:
+    name: iOS (${{ matrix.family }} Simulator)
+    needs: [plan, ios-build]
+    if: needs.plan.outputs.has_apple == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        family: [iPhone, iPad]
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      RUSTUP_TOOLCHAIN: ${{ needs.plan.outputs.rust_toolchain }}
+      APPLE_JOB: iOS-${{ matrix.family }}
+    steps:
+      - *apple-checkout
+      - *apple-rust
+      - name: Require this build's artifact ID
+        if: needs.ios-build.outputs.legacy != 'true'
+        env:
+          PRODUCTS: ${{ needs.ios-build.outputs.products }}
+        run: '[[ "$PRODUCTS" =~ ^[0-9]+$ ]]'
+      - name: Download verified Release test products
+        if: needs.ios-build.outputs.legacy != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.ios-build.outputs.products }}
+          digest-mismatch: error
+          merge-multiple: true
+          path: ${{ runner.temp }}
+      - name: Execute the selected XCTest family
+        env:
+          CINLUM_IOS_TEST_ONLY: ${{ needs.ios-build.outputs.legacy != 'true' }}
+          CINLUM_TEST_FAMILY: ${{ matrix.family }}
+        run: bash scripts/ci/github-apple.sh iOS simulator "$CINLUM_TEST_FAMILY"
+      - *apple-logs
+
+  apple-simulator:
+    name: tvOS (AppleTV Simulator)
+    needs: plan
+    if: needs.plan.outputs.has_apple == 'true'
+    env:
+      RUSTUP_TOOLCHAIN: ${{ needs.plan.outputs.rust_toolchain }}
+      APPLE_JOB: tvOS-AppleTV
+    runs-on: macos-26
+    timeout-minutes: 150
+    steps:
+      - *apple-checkout
+      - *apple-rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: apple-tvOS-AppleTV
+          save-if: ${{ env.SAVE_MAIN_CACHE == 'true' }}
+      - *apple-toolchain
+      - *apple-packages
+      - name: Test tvOS icon generation with AppKit
+        run: |
+          swift --version
+          python3 -m unittest discover -s scripts/tests -p 'test_generate_icons.py' -v
+      - name: Build native libraries and execute XCTest
+        run: bash scripts/ci/github-apple.sh tvOS simulator AppleTV
+      - *apple-logs
 
   apple-device:
     name: iOS and tvOS device compiles
@@ -543,7 +611,7 @@ jobs:
   required:
     name: All supported platforms passed
     if: always()
-    needs: [dependency-audit, plan, quality, desktop, desktop-package, apple-simulator, apple-device, android, android-emulator]
+    needs: [dependency-audit, plan, quality, desktop, desktop-package, ios-build, ios-tests, apple-simulator, apple-device, android, android-emulator]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

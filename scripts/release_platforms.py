@@ -29,7 +29,7 @@ DOWNLOAD_NAMES = {
 }
 CI_JOBS = {
     "dependency-audit", "plan", "quality", "desktop", "desktop-package",
-    "apple-simulator", "apple-device", "android", "android-emulator",
+    "ios-build", "ios-tests", "apple-simulator", "apple-device", "android", "android-emulator",
 }
 
 
@@ -173,7 +173,7 @@ def required_ci_jobs(platforms: list[str], *, pull_request: bool = False) -> set
         if not scope["fast"]:
             required.add("desktop-package")
     if scope["has_apple"]:
-        required.add("apple-simulator")
+        required.update(("apple-simulator", "ios-build", "ios-tests"))
     if scope["has_apple_device"]:
         required.add("apple-device")
     if scope["has_android"]:
