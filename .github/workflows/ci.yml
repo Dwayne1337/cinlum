@@ -59,6 +59,8 @@ jobs:
       rust_toolchain: ${{ steps.rust.outputs.channel }}
       platforms: ${{ steps.scope.outputs.platforms }}
       desktop_matrix: ${{ steps.scope.outputs.desktop_matrix }}
+      bundle_matrix: ${{ steps.scope.outputs.bundle_matrix }}
+      has_bundles: ${{ steps.scope.outputs.has_bundles }}
       fast: ${{ steps.scope.outputs.fast }}
       android_apis: ${{ steps.scope.outputs.android_apis }}
       has_desktop: ${{ steps.scope.outputs.has_desktop }}
@@ -187,11 +189,23 @@ jobs:
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'
         run: bash scripts/ci/github-linux-deps.sh
-      - name: Run workspace tests and Clippy
+      - name: Run workspace tests and Clippy while installing macOS playback tools
         shell: bash
+        env:
+          INSTALL_MEDIA: ${{ matrix.media && runner.os == 'macOS' }}
+          HOMEBREW_NO_AUTO_UPDATE: '1'
         run: |
+          if [[ "$INSTALL_MEDIA" == true ]]; then
+            brew install mpv ffmpeg &
+            media_pid=$!
+            trap 'wait "$media_pid" || true' EXIT
+          fi
           cargo test --workspace --locked --profile ci
           cargo clippy --workspace --all-targets --locked --profile ci -- -D warnings
+          if [[ "$INSTALL_MEDIA" == true ]]; then
+            trap - EXIT
+            wait "$media_pid"
+          fi
       - name: Test Plex history replay through a local HTTPS proxy
         if: runner.os == 'Linux'
         run: python3 scripts/tests/plex_history_https.py
@@ -221,11 +235,6 @@ jobs:
               result.check_returncode()
               if f"test result: ok. {len(tests)} passed;" not in result.stdout:
                   raise SystemExit("Expected all Windows buffer tests to execute")
-      - name: Install macOS media runtime
-        if: matrix.media && runner.os == 'macOS'
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-        run: brew install mpv ffmpeg
       - name: Install Linux media runtime
         if: matrix.media && runner.os == 'Linux'
         run: sudo apt-get install -y --no-install-recommends libmpv2 mpv ffmpeg
@@ -239,15 +248,58 @@ jobs:
           name: native-media-tests-${{ matrix.runner }}
           path: target/media-ci/
           retention-days: 7
-      - name: Build and verify Unix release bundle
-        if: needs.plan.outputs.fast == 'false' && runner.os != 'Windows'
+      - name: Build and verify macOS release bundle
+        if: needs.plan.outputs.fast == 'false' && runner.os == 'macOS'
+        run: bash scripts/ci/github-desktop.sh
+      - name: Preserve packaged CI build
+        if: needs.plan.outputs.fast == 'false' && runner.os == 'macOS'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: desktop-${{ matrix.runner }}
+          path: target/ci-artifacts/*
+          if-no-files-found: error
+          retention-days: 7
+
+  desktop-package:
+    name: Bundle (${{ matrix.name }})
+    needs: plan
+    env:
+      RUSTUP_TOOLCHAIN: ${{ needs.plan.outputs.rust_toolchain }}
+    if: needs.plan.outputs.has_bundles == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.bundle_matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    steps:
+      - name: Enable Windows long paths
+        if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install pinned Rust tools
+        shell: bash
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: desktop-${{ matrix.runner }}
+          save-if: ${{ env.SAVE_MAIN_CACHE == 'true' }}
+      - name: Install Linux native dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/github-linux-deps.sh
+      - name: Build and verify Linux release bundle
+        if: runner.os == 'Linux'
         run: bash scripts/ci/github-desktop.sh
       - name: Build and verify Windows release bundle
-        if: needs.plan.outputs.fast == 'false' && runner.os == 'Windows'
+        if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/ci/github-desktop.ps1
       - name: Preserve packaged CI build
-        if: needs.plan.outputs.fast == 'false'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: desktop-${{ matrix.runner }}
@@ -510,7 +562,7 @@ jobs:
   required:
     name: All supported platforms passed
     if: always()
-    needs: [dependency-audit, plan, quality, desktop, apple-simulator, apple-device, android, android-emulator]
+    needs: [dependency-audit, plan, quality, desktop, desktop-package, apple-simulator, apple-device, android, android-emulator]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
