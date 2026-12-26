@@ -56,14 +56,19 @@ if [[ "$mode" == simulator ]]; then
     done
   }
   simulator=""
-  host_pid=""
+  worker_pid=""
+  wait_for_worker() {
+    local status=0
+    [[ -n "$worker_pid" ]] || return 0
+    wait "$worker_pid" || status=$?
+    worker_pid=""
+    return "$status"
+  }
   finish() {
-    local result=$? host_result=0
+    local result=$? worker_result=0
     cleanup
-    if [[ -n "$host_pid" ]]; then
-      wait "$host_pid" || host_result=$?
-      if [[ "$result" == 0 ]]; then result=$host_result; fi
-    fi
+    wait_for_worker || worker_result=$?
+    if [[ "$result" == 0 ]]; then result=$worker_result; fi
     exit "$result"
   }
   trap finish EXIT
@@ -93,7 +98,7 @@ if [[ "$platform:$mode" == tvOS:simulator ]]; then
     cargo build --locked -p cinlum-core --release
     bash scripts/check-home-loading.sh
   ) &
-  host_pid=$!
+  worker_pid=$!
 fi
 (cd apps/apple && "$xcodegen_bin" generate --spec project.yml)
 
@@ -105,11 +110,20 @@ args=(
   "CINLUM_CODEC_CACHE=$build_root/codecs"
 )
 if [[ "$mode" == simulator ]]; then
+  if [[ "$platform" == iOS ]]; then
+    # Build for the ARM64 simulator SDK while CoreSimulator creates and
+    # boots the specific device. A boot retry can change the destination.
+    (
+      xcodebuild "${args[@]}" -destination "generic/platform=iOS Simulator" \
+        ARCHS=arm64 build-for-testing 2>&1 | tee "$out/build.log"
+    ) &
+    worker_pid=$!
+  fi
   start_simulator
   test_args=("${args[@]}")
   action=test
   if [[ "$platform" == iOS ]]; then
-    xcodebuild "${args[@]}" "${destination[@]}" build-for-testing 2>&1 | tee "$out/build.log"
+    wait_for_worker
     # A launch retry reuses this family's exact test products.
     shopt -s nullglob
     specs=("$derived_data"/Build/Products/*.xctestrun)

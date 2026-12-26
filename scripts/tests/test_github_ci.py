@@ -599,22 +599,39 @@ class AppleSimulatorJobs(unittest.TestCase):
                 stub.chmod(0o755)
             (root / "python3").symlink_to(sys.executable)
             (ci / "github-test-results.py").write_text("print('verified')")
-            (root / "xcodebuild").write_text(
-                '#!/bin/sh\necho "xcodebuild $*"\n'
-                'case "$*" in *build-for-testing*) mkdir -p "$CINLUM_APPLE_DERIVED_DATA/Build/Products"\n'
-                'touch "$CINLUM_APPLE_DERIVED_DATA/Build/Products/Cinlum.xctestrun" ;; esac\n')
+            (root / "xcodebuild").write_text(textwrap.dedent("""\
+                #!/bin/sh
+                echo "xcodebuild $*"
+                case "$*" in
+                  *build-for-testing*)
+                    if [ -n "$PROBE_OVERLAP" ]; then
+                      touch building
+                      for i in 1 2 3 4 5; do [ -f booting ] && break; sleep 1; done
+                      [ -f booting ] || exit 24
+                    fi
+                    if [ -n "$BUILD_ERROR" ]; then exit "$BUILD_ERROR"; fi
+                    mkdir -p "$CINLUM_APPLE_DERIVED_DATA/Build/Products"
+                    touch "$CINLUM_APPLE_DERIVED_DATA/Build/Products/Cinlum.xctestrun" ;;
+                esac
+            """))
 
             def run(platform, mode, family, **extra):
                 env = {**extra, "PATH": f"{root}:/usr/bin:/bin",
                        "CINLUM_APPLE_DERIVED_DATA": str(root / "Derived Data")}
                 return subprocess.check_output(["bash", ci / "github-apple.sh", platform, mode, family],
-                                               text=True, env=env)
+                                               text=True, env=env, timeout=15)
 
             (ci / "github-simulator.py").write_text(
                 "import sys, pathlib\n"
-                "print(sys.argv[2] + ('-retry' if pathlib.Path('replaced').exists() else ''))\n")
+                "retry = sys.argv[2] == 'iPad' and pathlib.Path('replaced').exists()\n"
+                "print(sys.argv[2] + ('-retry' if retry else ''))\n")
             (root / "xcrun").write_text(textwrap.dedent("""\
                 #!/bin/sh
+                if [ "$1 $2" = "simctl boot" ] && [ -n "$PROBE_OVERLAP" ]; then
+                  touch booting
+                  for i in 1 2 3 4 5; do [ -f building ] && break; sleep 1; done
+                  [ -f building ] || exit 24
+                fi
                 case "$1 $2 $3" in
                   "simctl boot iPad") echo boot-iPad; exit "${BOOT_ERROR:-0}" ;;
                   "simctl boot iPad-retry") exit "${RETRY_ERROR:-0}" ;;
@@ -623,7 +640,11 @@ class AppleSimulatorJobs(unittest.TestCase):
                 if [ "$1 $2" = "simctl delete" ]; then echo "$3" >> deleted; fi
             """))
             for family in ("iPhone", "iPad"):
-                log = run("iOS", "simulator", family)
+                log = run("iOS", "simulator", family, PROBE_OVERLAP="1")
+                (root / "building").unlink()
+                (root / "booting").unlink()
+                self.assertIn("generic/platform=iOS Simulator ARCHS=arm64 build-for-testing", log)
+                self.assertIn(f"platform=iOS Simulator,id={family}", log)
                 self.assertNotIn("home", log)
                 self.assertIn("--library target/aarch64-apple-ios-sim/release/libcinlum_core.a", log)
                 self.assertNotIn("cargo build", log)
@@ -634,6 +655,14 @@ class AppleSimulatorJobs(unittest.TestCase):
                 self.assertEqual(log.count("verified"), 1)
                 self.assertEqual((root / "deleted").read_text().splitlines(), [family])
                 (root / "deleted").unlink()
+
+            # A stale specification from a prior build must never mask a
+            # background build failure, even when tee and boot both succeed.
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                run("iOS", "simulator", "iPhone", BUILD_ERROR="23")
+            self.assertEqual(failure.exception.returncode, 23)
+            self.assertNotIn("test-without-building", failure.exception.output)
+            self.assertEqual((root / "deleted").read_text().splitlines(), ["iPhone"])
 
             for code, retry, expected in (("60", "0", 0), ("60", "60", 60), ("2", "0", 2)):
                 with self.subTest(boot=code, retry=retry):
