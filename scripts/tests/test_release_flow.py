@@ -152,8 +152,7 @@ class ReleaseFlowTests(unittest.TestCase):
         # serialized planner outputs, then pass through its real aggregate gate.
         required = {"dependency-audit", "plan", "quality"}
         for field, names in (
-            ("has_desktop", {"desktop"}),
-            ("has_bundles", {"desktop-package"}),
+            ("has_desktop", {"desktop", "desktop-package"}),
             ("has_android", {"android", "android-emulator"}),
             ("full", {"apple-simulator", "apple-device"}),
         ):

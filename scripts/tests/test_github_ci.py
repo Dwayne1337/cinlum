@@ -103,12 +103,11 @@ class WorkflowQueues(unittest.TestCase):
         desktop = workflow_job(ci, "desktop")
         package = workflow_job(ci, "desktop-package")
         self.assertIn("needs: plan\n", package)
-        self.assertIn("if: needs.plan.outputs.has_bundles == 'true'", package)
-        self.assertIn("fromJSON(needs.plan.outputs.bundle_matrix)", package)
-        self.assertIn("Build and verify Linux release bundle", package)
+        self.assertIn("if: needs.plan.outputs.has_desktop == 'true' && needs.plan.outputs.fast == 'false'", package)
+        self.assertIn("fromJSON(needs.plan.outputs.desktop_matrix)", package)
+        self.assertIn("Build and verify Unix release bundle", package)
         self.assertIn("Build and verify Windows release bundle", package)
-        self.assertIn("Build and verify macOS release bundle", desktop)
-        self.assertEqual(desktop.count("if: needs.plan.outputs.fast == 'false' && runner.os == 'macOS'"), 2)
+        self.assertNotIn("Build and verify", desktop)
         self.assertIn("brew install mpv ffmpeg &", desktop)
         self.assertLess(desktop.index('wait "$media_pid"\n'), desktop.index("bash scripts/ci/github-media.sh"))
         self.assertIn("if: matrix.media\n        run: bash scripts/ci/github-media.sh", desktop)
@@ -159,10 +158,9 @@ class WorkflowQueues(unittest.TestCase):
     def test_desktop_bundles_share_only_the_release_profile_cache(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         release = (ROOT / ".github/workflows/release.yml").read_text()
-        # Windows and Linux share the unsuffixed package cache. macOS keeps the job suffix.
-        key = "key: desktop-${{ matrix.runner }}"
-        self.assertIn("shared-" + key, workflow_job(ci, "desktop-package"))
-        self.assertIn("add-job-id-key: ${{ runner.os == 'macOS' }}", workflow_job(release, "desktop"))
+        # A shared key omits the job suffix. Tests keep their job-specific key.
+        key = "shared-key: desktop-${{ matrix.runner }}"
+        self.assertIn(key, workflow_job(ci, "desktop-package"))
         self.assertIn(f"{key}\n          save-if: 'false'", workflow_job(release, "desktop"))
         self.assertNotIn("shared-key:", workflow_job(ci, "desktop"))
 

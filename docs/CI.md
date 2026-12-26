@@ -12,7 +12,7 @@ Pull requests always run source quality (including the Python automation tests a
 
 **Request full coverage** by applying the `full-ci` label before a push or reopening the PR. CI reads labels on open, synchronize and reopen. A label edit by itself does not start or supersede a required check. The managed label catalog syncs on main. Unrecognized paths, shared build tooling, Cargo manifests and lockfiles, standalone credits, empty diffs and failed comparisons also select the complete gate. Only PR events can use the reduced checks.
 
-Windows and Linux bundle checks run alongside tests on separate runners with a dedicated release-profile cache. macOS installs playback tools during workspace checks and verifies the bundle on the same runner. The complete gate adds desktop Linux ARM64, production packaging and archive checks for all four desktop targets, unsigned Apple device builds, Android release lint and both release ABIs. When a PR uses the smaller matrix, the next scheduled nightly may be the first run to exercise these checks. Use full coverage before merging changes sensitive to architecture, optimization or packaging.
+Desktop bundle checks run alongside tests on separate runners with a dedicated release-profile cache. macOS installs playback tools during workspace checks. The complete gate adds desktop Linux ARM64, production packaging and archive checks for all four desktop targets, unsigned Apple device builds, Android release lint and both release ABIs. When a PR uses the smaller matrix, the next scheduled nightly may be the first run to exercise these checks. Use full coverage before merging changes sensitive to architecture, optimization or packaging.
 
 | Job | Platforms / tools | What it verifies |
 | --- | --- | --- |

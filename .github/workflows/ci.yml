@@ -59,8 +59,6 @@ jobs:
       rust_toolchain: ${{ steps.rust.outputs.channel }}
       platforms: ${{ steps.scope.outputs.platforms }}
       desktop_matrix: ${{ steps.scope.outputs.desktop_matrix }}
-      bundle_matrix: ${{ steps.scope.outputs.bundle_matrix }}
-      has_bundles: ${{ steps.scope.outputs.has_bundles }}
       fast: ${{ steps.scope.outputs.fast }}
       android_apis: ${{ steps.scope.outputs.android_apis }}
       has_desktop: ${{ steps.scope.outputs.has_desktop }}
@@ -248,27 +246,16 @@ jobs:
           name: native-media-tests-${{ matrix.runner }}
           path: target/media-ci/
           retention-days: 7
-      - name: Build and verify macOS release bundle
-        if: needs.plan.outputs.fast == 'false' && runner.os == 'macOS'
-        run: bash scripts/ci/github-desktop.sh
-      - name: Preserve packaged CI build
-        if: needs.plan.outputs.fast == 'false' && runner.os == 'macOS'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: desktop-${{ matrix.runner }}
-          path: target/ci-artifacts/*
-          if-no-files-found: error
-          retention-days: 7
 
   desktop-package:
     name: Bundle (${{ matrix.name }})
     needs: plan
     env:
       RUSTUP_TOOLCHAIN: ${{ needs.plan.outputs.rust_toolchain }}
-    if: needs.plan.outputs.has_bundles == 'true'
+    if: needs.plan.outputs.has_desktop == 'true' && needs.plan.outputs.fast == 'false'
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.bundle_matrix) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.desktop_matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     steps:
@@ -292,8 +279,8 @@ jobs:
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'
         run: bash scripts/ci/github-linux-deps.sh
-      - name: Build and verify Linux release bundle
-        if: runner.os == 'Linux'
+      - name: Build and verify Unix release bundle
+        if: runner.os != 'Windows'
         run: bash scripts/ci/github-desktop.sh
       - name: Build and verify Windows release bundle
         if: runner.os == 'Windows'
