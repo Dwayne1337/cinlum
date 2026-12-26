@@ -46,7 +46,7 @@ The RustSec job caches only its pinned executable by runner, architecture, toolc
 
 ## Evidence and isolation
 
-Simulator boot overlaps native compilation. UniFFI reads the target archive directly. Only the optimized tvOS job’s macOS host check also builds the host library.
+Simulator boot overlaps native compilation. UniFFI reads the target archive directly. The tvOS job runs the optimized macOS host check alongside Xcode after binding generation. Only this check needs the host library. Both results are required.
 
 iPhone and iPad run concurrently on one runner after a single build. The step waits for both processes and fails if either fails. The iPhone step builds the Release scheme for testing and requires exactly one test specification before signaling readiness. Each family runs that specification with `test-without-building`, with its own simulator, XCTest summary and result bundle. If Xcode exits with status 65 and the XCTest summary reports only an iOS app launch timeout, CI runs the same test specification once more on a fresh simulator of the same family. Both attempts retain their logs, summaries and result bundles. Assertion failures, crashes and empty test results fail the job without a retry. If the parallel process never started, a fallback iPad step reuses any ready build or builds independently. Older release sources continue to use their own checked-in build scripts. Simulator optimization and scheme coverage settings remain unchanged.
 

@@ -54,21 +54,21 @@ if [[ "$mode" == simulator ]]; then
     destination=(-destination "platform=$platform Simulator,id=$simulator" -destination-timeout 120)
   }
   simulator=""
-  ipad_pid=""
+  parallel_pid=""
   boot_pid=""
   boot_dir="$(mktemp -d "$build_root/boot.XXXXXX")"
   finish() {
-    local result=$? ipad_result=0
+    local result=$? parallel_result=0
     if [[ -n "$boot_pid" ]]; then wait "$boot_pid" || true; fi
     if [[ -z "$simulator" && -s "$boot_dir/primary" ]]; then simulator="$(cat "$boot_dir/primary")"; fi
     cleanup
-    if [[ -z "$ipad_pid" && -s "$boot_dir/ipad" ]]; then
+    if [[ -s "$boot_dir/ipad" && -z "$parallel_pid" ]]; then
       simulator="$(cat "$boot_dir/ipad")"
       cleanup
     fi
-    if [[ -n "$ipad_pid" ]]; then
-      wait "$ipad_pid" || ipad_result=$?
-      if [[ "$result" == 0 ]]; then result=$ipad_result; fi
+    if [[ -n "$parallel_pid" ]]; then
+      wait "$parallel_pid" || parallel_result=$?
+      if [[ "$result" == 0 ]]; then result=$parallel_result; fi
     fi
     rm -rf "$boot_dir"
     exit "$result"
@@ -107,11 +107,14 @@ if [[ "$reuse_ios" != true ]]; then
     --library "target/$rust_target/release/libcinlum_core.a" --language swift \
     --out-dir apps/apple/Shared/Generated
   if [[ "$platform:$mode" == tvOS:simulator ]]; then
+    # The host executable and Xcode read the same generated Swift sources
+    # but write to different build trees. finish waits for both checks.
     (
       unset TVOS_DEPLOYMENT_TARGET
       cargo build --locked -p cinlum-core --release
       bash scripts/check-home-loading.sh
-    )
+    ) &
+    parallel_pid=$!
   fi
   (cd apps/apple && "$xcodegen_bin" generate --spec project.yml)
 fi
@@ -151,7 +154,7 @@ if [[ "$mode" == simulator ]]; then
         CINLUM_BOOTED_IPAD="$(cat "$boot_dir/ipad")" CINLUM_REUSE_IOS_SIM=true \
           CINLUM_APPLE_DERIVED_DATA="$derived_data" \
           bash scripts/ci/github-apple.sh iOS simulator iPad &
-        ipad_pid=$!
+        parallel_pid=$!
         echo "ipad_started=true" >> "$GITHUB_OUTPUT"
       fi
     fi

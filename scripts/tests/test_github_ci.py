@@ -589,6 +589,10 @@ class AppleBuildReuse(unittest.TestCase):
             self.assertIn("cargo rustc", tv)
             self.assertIn("home", tv)
             self.assertIn("cargo build --locked -p cinlum-core --release", tv)
+            (root / "scripts/check-home-loading.sh").write_text("exit 19")
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                run("tvOS", "simulator", "AppleTV")
+            self.assertEqual(failure.exception.returncode, 19)
             self.assertIn("cargo rustc", run("iOS", "device", "device", "true"))
 
 
