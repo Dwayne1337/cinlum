@@ -157,4 +157,6 @@ class PullRequestScopeTests(unittest.TestCase):
                 if match:
                     job = match[1]
                 if pr.PIN.match(line):
-                    self.assertIn(job, (b"android", b"android-emulator"))
+                    allowed = ((b"android", b"android-emulator") if workflow.endswith("/ci.yml")
+                               else (b"android", b"android-build"))
+                    self.assertIn(job, allowed)
