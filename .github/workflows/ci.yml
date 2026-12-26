@@ -256,7 +256,7 @@ jobs:
           retention-days: 7
 
   apple-simulator:
-    name: ${{ matrix.platform }} (${{ matrix.devices }} Simulator)
+    name: ${{ matrix.platform }} (${{ matrix.family }} Simulator)
     needs: plan
     env:
       RUSTUP_TOOLCHAIN: ${{ needs.plan.outputs.rust_toolchain }}
@@ -268,10 +268,10 @@ jobs:
         include:
           - platform: iOS
             family: iPhone
-            devices: iPhone and iPad
+          - platform: iOS
+            family: iPad
           - platform: tvOS
             family: AppleTV
-            devices: AppleTV
     runs-on: macos-26
     timeout-minutes: 150
     steps:
@@ -283,8 +283,9 @@ jobs:
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: apple-${{ matrix.platform }}-${{ matrix.family }}
-          save-if: ${{ env.SAVE_MAIN_CACHE == 'true' }}
+          # Both iOS jobs use the same Rust target. Keep the existing warm cache.
+          key: apple-${{ matrix.platform }}-${{ matrix.platform == 'iOS' && 'iPhone' || matrix.family }}
+          save-if: ${{ env.SAVE_MAIN_CACHE == 'true' && matrix.family != 'iPad' }}
       - &apple-toolchain
         name: Identify Xcode and iOS SDKs
         id: xcode
@@ -320,40 +321,27 @@ jobs:
           swift --version
           python3 -m unittest discover -s scripts/tests -p 'test_generate_icons.py' -v
       - name: Build native libraries and execute XCTest
-        id: first
         env:
-          CINLUM_APPLE_DERIVED_DATA: ${{ runner.temp }}/simulator-derived-data
-          CINLUM_PARALLEL_IPAD: ${{ matrix.platform == 'iOS' }}
           CINLUM_TEST_PLATFORM: ${{ matrix.platform }}
           CINLUM_TEST_FAMILY: ${{ matrix.family }}
         run: bash scripts/ci/github-apple.sh "$CINLUM_TEST_PLATFORM" simulator "$CINLUM_TEST_FAMILY"
-      # Older release scripts and failures before launch still need the separate iPad step.
-      - name: Execute iPad XCTest with the same iOS native libraries
-        if: >-
-          !cancelled() && matrix.platform == 'iOS' && steps.first.outputs.ipad_started != 'true' &&
-          (steps.first.outcome == 'success' || steps.first.outcome == 'failure')
-        env:
-          CINLUM_APPLE_DERIVED_DATA: ${{ runner.temp }}/simulator-derived-data
-          CINLUM_REUSE_IOS_SIM: ${{ steps.first.outputs.ios_sim_ready }}
-        run: bash scripts/ci/github-apple.sh iOS simulator iPad
       - name: Save pinned Apple packages and generator archive
-        if: matrix.platform == 'iOS' && env.SAVE_MAIN_CACHE == 'true' && steps.packages.outputs.cache-hit != 'true'
+        if: matrix.family == 'iPhone' && env.SAVE_MAIN_CACHE == 'true' && steps.packages.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: *package-paths
           key: ${{ steps.packages.outputs.cache-primary-key }}
-      - &save-codecs
-        name: Save supplemental iOS codec outputs
-        if: env.CODEC_SDK != '' && env.SAVE_MAIN_CACHE == 'true' && steps.codecs.outputs.cache-hit != 'true'
+      - name: Save supplemental iOS codec outputs
+        if: matrix.family == 'iPhone' && env.SAVE_MAIN_CACHE == 'true' && steps.codecs.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
+        with: &save-codec-inputs
           path: ${{ runner.temp }}/cinlum-apple-build/codecs
           key: ${{ steps.codecs.outputs.cache-primary-key }}
       - name: Preserve XCTest result bundles and build logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: apple-tests-${{ matrix.platform }}
+          name: apple-tests-${{ matrix.platform }}-${{ matrix.family }}
           path: |
             target/apple-ci/**/*.xcresult
             target/apple-ci/**/*.log
@@ -391,7 +379,10 @@ jobs:
       - name: Compile unsigned tvOS application
         if: "!cancelled() && (steps.ios.outcome == 'success' || steps.ios.outcome == 'failure')"
         run: bash scripts/ci/github-apple.sh tvOS device
-      - *save-codecs
+      - name: Save supplemental iOS codec outputs
+        if: env.CODEC_SDK != '' && env.SAVE_MAIN_CACHE == 'true' && steps.codecs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *save-codec-inputs
       - name: Preserve device build log
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

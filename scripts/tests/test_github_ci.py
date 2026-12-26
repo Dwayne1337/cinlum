@@ -467,7 +467,17 @@ class SimulatorSelection(unittest.TestCase):
         self.assertEqual(SIMULATOR.select_device_type(devices, runtime, "iPad")["identifier"], "pad")
 
 
-class AppleBuildReuse(unittest.TestCase):
+class AppleSimulatorJobs(unittest.TestCase):
+    def test_simulator_families_use_separate_runners_and_artifacts(self):
+        job = workflow_job(SourceToolchain.ci, "apple-simulator")
+        self.assertIn("fail-fast: false", job)
+        self.assertEqual(re.findall(r"- platform: (\w+)\s+family: (\w+)", job),
+                         [("iOS", "iPhone"), ("iOS", "iPad"), ("tvOS", "AppleTV")])
+        self.assertIn("CINLUM_TEST_FAMILY: ${{ matrix.family }}", job)
+        self.assertIn("name: apple-tests-${{ matrix.platform }}-${{ matrix.family }}", job)
+        self.assertEqual(job.count("bash scripts/ci/github-apple.sh"), 1)
+        self.assertNotIn("continue-on-error", job)
+
     def test_only_a_single_xcode_launch_timeout_retries_on_a_new_simulator(self):
         failure = {"targetName": "Cinlum-iOSUITests", "failureText": (
             "Failed to launch <XCUIApplicationImpl: com.cinlum.ios> via Xcode: "
@@ -475,12 +485,15 @@ class AppleBuildReuse(unittest.TestCase):
         timeout = {"result": "Failed", "failedTests": 1, "testFailures": [failure]}
         passed = {"result": "Passed", "passedTests": 2, "failedTests": 0}
         assertion = {**timeout, "testFailures": [{**failure, "failureText": "XCTAssertTrue failed"}]}
+        query = {**timeout, "testFailures": [{**failure, "failureText":
+                 "Failed to get matching snapshots: Timed out while evaluating UI query."}]}
         mixed = {**timeout, "failedTests": 2, "testFailures": [failure, *assertion["testFailures"]]}
         cases = [
             (timeout, passed, 0, 2),
             (timeout, timeout, 65, 2),
             (assertion, passed, 65, 1),
             (mixed, passed, 65, 1),
+            (query, passed, 65, 1),
             (timeout, {**passed, "passedTests": 0}, 1, 2),
         ]
         for first, second, expected, attempts in cases:
@@ -488,6 +501,7 @@ class AppleBuildReuse(unittest.TestCase):
                 root = Path(folder)
                 ci = root / "scripts/ci"
                 ci.mkdir(parents=True)
+                (ci / "github-xcodegen.sh").write_text("echo xcodegen")
                 for name in ("github-apple.sh", "github-test-results.py"):
                     (ci / name).write_text((ROOT / "scripts/ci" / name).read_text())
                 (ci / "github-simulator.py").write_text(
@@ -501,9 +515,12 @@ class AppleBuildReuse(unittest.TestCase):
                     "rustup": 'echo "$PWD/rustc"',
                     "rustc": "echo rustc",
                     "git": "echo HEAD",
+                    "cargo": "exit 0",
+                    "xcodegen": "exit 0",
                     "xcodebuild": """
                         echo "$*"
                         case "$*" in
+                          *build-for-testing*) exit 0 ;;
                           *id=first*) touch first-run; echo "$FIRST" > summary; exit 65 ;;
                           *id=second*) echo "$SECOND" > summary; exit "$SECOND_STATUS" ;;
                         esac
@@ -517,7 +534,7 @@ class AppleBuildReuse(unittest.TestCase):
                 }.items():
                     (root / name).write_text("#!/bin/sh\n" + textwrap.dedent(script))
                     (root / name).chmod(0o755)
-                env = {"PATH": f"{root}:/usr/bin:/bin", "CINLUM_REUSE_IOS_SIM": "true",
+                env = {"PATH": f"{root}:/usr/bin:/bin",
                        "CINLUM_APPLE_DERIVED_DATA": str(root), "FIRST": json.dumps(first),
                        "SECOND": json.dumps(second), "SECOND_STATUS": "65" if second == timeout else "0"}
                 result = subprocess.run(["bash", ci / "github-apple.sh", "iOS", "simulator", "iPad"],
@@ -527,7 +544,7 @@ class AppleBuildReuse(unittest.TestCase):
                 self.assertEqual(len(list(root.rglob("test-summary.json"))), attempts)
                 self.assertEqual(result.stdout.count("test-without-building"), attempts)
 
-    def test_only_second_ios_family_reuses_native_build(self):
+    def test_each_simulator_builds_and_reports_its_own_result(self):
         # Exercise the full shell flow with fake tools and no Simulator.
         script = (ROOT / "scripts/ci/github-apple.sh").read_text()
         with tempfile.TemporaryDirectory() as directory:
@@ -543,31 +560,18 @@ class AppleBuildReuse(unittest.TestCase):
                 stub.write_text("#!/bin/sh\n" + ("echo arm64" if tool == "uname" else 'echo "$0 $@"') + "\n")
                 stub.chmod(0o755)
             (root / "python3").symlink_to(sys.executable)
-            (ci / "github-simulator.py").write_text("print('fake-udid')")
             (ci / "github-test-results.py").write_text("print('verified')")
             (root / "xcodebuild").write_text(
                 '#!/bin/sh\necho "xcodebuild $*"\n'
                 'case "$*" in *build-for-testing*) mkdir -p "$CINLUM_APPLE_DERIVED_DATA/Build/Products"\n'
                 'touch "$CINLUM_APPLE_DERIVED_DATA/Build/Products/Cinlum.xctestrun" ;; esac\n')
-            output = root / "outputs"
 
-            def run(platform, mode, family, ready="", **extra):
-                env = {**extra, "PATH": f"{root}:/usr/bin:/bin", "GITHUB_OUTPUT": str(output),
-                       "CINLUM_REUSE_IOS_SIM": ready, "CINLUM_APPLE_DERIVED_DATA": str(root / "Derived Data")}
+            def run(platform, mode, family, **extra):
+                env = {**extra, "PATH": f"{root}:/usr/bin:/bin",
+                       "CINLUM_APPLE_DERIVED_DATA": str(root / "Derived Data")}
                 return subprocess.check_output(["bash", ci / "github-apple.sh", platform, mode, family],
                                                text=True, env=env)
 
-            first = run("iOS", "simulator", "iPhone")
-            self.assertNotIn("home", first)
-            self.assertIn("build-for-testing", first)
-            self.assertIn("test-without-building", first)
-            self.assertIn("-xctestrun", first)
-            self.assertIn("cargo rustc", first)
-            self.assertIn("--library target/aarch64-apple-ios-sim/release/libcinlum_core.a", first)
-            self.assertNotIn("cargo build", first)
-            self.assertEqual(output.read_text(), "ios_sim_ready=true\n")
-            # Simulate the second simulator timing out during boot. The iPhone
-            # must still run once, and only the failed iPad may be replaced.
             (ci / "github-simulator.py").write_text(
                 "import sys, pathlib\n"
                 "print(sys.argv[2] + ('-retry' if pathlib.Path('replaced').exists() else ''))\n")
@@ -580,40 +584,34 @@ class AppleBuildReuse(unittest.TestCase):
                 esac
                 if [ "$1 $2" = "simctl delete" ]; then echo "$3" >> deleted; fi
             """))
+            for family in ("iPhone", "iPad"):
+                log = run("iOS", "simulator", family)
+                self.assertNotIn("home", log)
+                self.assertIn("--library target/aarch64-apple-ios-sim/release/libcinlum_core.a", log)
+                self.assertNotIn("cargo build", log)
+                self.assertIn("cargo rustc", log)
+                self.assertIn("-xctestrun", log)
+                self.assertEqual(log.count("build-for-testing"), 1)
+                self.assertEqual(log.count("test-without-building"), 1)
+                self.assertEqual(log.count("verified"), 1)
+                self.assertEqual((root / "deleted").read_text().splitlines(), [family])
+                (root / "deleted").unlink()
+
             for code, retry, expected in (("60", "0", 0), ("60", "60", 60), ("2", "0", 2)):
                 with self.subTest(boot=code, retry=retry):
                     (root / "replaced").unlink(missing_ok=True)
                     (root / "deleted").write_text("")
                     try:
-                        log = run("iOS", "simulator", "iPhone", CINLUM_PARALLEL_IPAD="true",
-                                  BOOT_ERROR=code, RETRY_ERROR=retry)
+                        log = run("iOS", "simulator", "iPad", BOOT_ERROR=code, RETRY_ERROR=retry)
                         self.assertEqual(expected, 0)
                     except subprocess.CalledProcessError as error:
                         self.assertEqual(error.returncode, expected)
                         log = error.output
-                    self.assertLess(log.index("build-for-testing"), log.index("boot-iPad"))
-                    self.assertEqual(log.count("build-for-testing"), 1)
-                    self.assertEqual(log.count("test-without-building"), 1 if expected else 2)
-                    self.assertEqual(log.count("verified"), 1 if expected else 2)
-                    devices = ["iPhone", "iPad"] + (["iPad-retry"] if code == "60" else [])
-                    self.assertCountEqual((root / "deleted").read_text().splitlines(), devices)
+                    self.assertEqual(log.count("verified"), 0 if expected else 1)
+                    devices = ["iPad", "iPad-retry"] if code == "60" else ["iPad"]
+                    self.assertEqual((root / "deleted").read_text().splitlines(), devices)
             (root / "replaced").unlink(missing_ok=True)
-            self.assertIn("ipad_started=true", output.read_text())
-            self.assertIn("steps.first.outputs.ipad_started != 'true'", workflow_job(SourceToolchain.ci, "apple-simulator"))
-            for family in ("iPad", "iPhone"):
-                (ci / "github-test-results.py").write_text(
-                    f"import sys\nsys.exit(17 if 'iOS-{family}/' in sys.argv[-1] else 0)\n")
-                with self.assertRaises(subprocess.CalledProcessError) as failure:
-                    run("iOS", "simulator", "iPhone", CINLUM_PARALLEL_IPAD="true")
-                self.assertEqual(failure.exception.returncode, 17)
-            (ci / "github-test-results.py").write_text("print('verified')")
-            second = run("iOS", "simulator", "iPad", "true")
-            self.assertNotIn("cargo ", second)
-            self.assertNotIn("build-for-testing", second)
-            self.assertIn("test-without-building", second)
-            self.assertIn("verified", second)
-            self.assertIn("cargo rustc", run("iOS", "simulator", "iPad"))
-            tv = run("tvOS", "simulator", "AppleTV", "true")
+            tv = run("tvOS", "simulator", "AppleTV")
             self.assertIn("cargo rustc", tv)
             self.assertIn("home", tv)
             self.assertIn("cargo build --locked -p cinlum-core --release", tv)
@@ -621,7 +619,7 @@ class AppleBuildReuse(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError) as failure:
                 run("tvOS", "simulator", "AppleTV")
             self.assertEqual(failure.exception.returncode, 19)
-            self.assertIn("cargo rustc", run("iOS", "device", "device", "true"))
+            self.assertIn("cargo rustc", run("iOS", "device", "device"))
 
 
 if __name__ == "__main__":
