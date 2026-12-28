@@ -2566,6 +2566,13 @@ impl PlexClient {
         server: &ServerConnection,
         user_id: &str,
     ) -> Result<()> {
+        if !user_id.bytes().all(|byte| byte.is_ascii_digit())
+            || !user_id.parse::<i64>().is_ok_and(|id| id > 0)
+        {
+            return Err(CinlumError::InvalidInput {
+                message: "Select a Plex Home user.".into(),
+            });
+        }
         let url = format!("{}/api/v2/home/users/{}", self.account_base, user_id);
         let response = self
             .write_http
@@ -4094,6 +4101,22 @@ mod detail_loading_tests {
         .await
         .unwrap();
         (dashboard, route)
+    }
+
+    #[tokio::test]
+    async fn managed_user_deletion_requires_a_positive_decimal_id() {
+        let (server, task) =
+            plex_responses(vec![("DELETE /api/v2/home/users/7 ", "204 No Content", "")]).await;
+        let client = PlexClient::with_account_base(server.base_url.clone());
+        client.verified_base(&server).await.unwrap();
+        for id in ["", "0", "-1", "+1", "7/8", "7?x", "9223372036854775808"] {
+            assert!(matches!(
+                client.delete_managed_user(&server, id).await,
+                Err(CinlumError::InvalidInput { .. })
+            ));
+        }
+        client.delete_managed_user(&server, "7").await.unwrap();
+        task.await.unwrap();
     }
 
     #[tokio::test]
