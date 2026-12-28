@@ -1028,11 +1028,18 @@ impl CinlumApp {
     }
 
     pub fn video_screenshot(&mut self, cx: &mut Context<Self>) {
-        let Some(frame) = self
-            .active_video
-            .as_ref()
-            .and_then(|v| v.current_frame.clone())
-        else {
+        let Some(video) = self.active_video.as_ref() else {
+            return;
+        };
+        let frame = video.current_frame.clone();
+        #[cfg(target_os = "macos")]
+        let frame = match &video.player {
+            Some(player) => player.screenshot_frame(frame),
+            None => frame,
+        };
+        let Some(frame) = frame else {
+            self.error_banner = Some(SCREENSHOT_ERROR.into());
+            cx.notify();
             return;
         };
         let pictures = if std::env::var_os("CINLUM_DATA_DIR").is_none() {

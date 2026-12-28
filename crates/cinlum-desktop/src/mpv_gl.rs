@@ -239,71 +239,143 @@ impl SharedIOSurface {
         self.height
     }
 
-    #[cfg(test)]
-    pub fn pixel_bgra(&self, x: usize, y: usize) -> Option<[u8; 4]> {
+    fn lock_bgra(&self) -> Option<LockedBgra<'_>> {
         unsafe {
             if IOSurfaceLock(self.raw, IOSURFACE_LOCK_READ_ONLY, std::ptr::null_mut()) != 0 {
                 return None;
             }
-            let base = IOSurfaceGetBaseAddress(self.raw) as *const u8;
-            let stride = IOSurfaceGetBytesPerRow(self.raw);
-            let width = IOSurfaceGetWidth(self.raw);
-            let height = IOSurfaceGetHeight(self.raw);
-            let px =
-                (!base.is_null() && x < width && y < height && stride >= width * 4).then(|| {
-                    let ptr = base.add(y * stride + x * 4);
-                    [*ptr, *ptr.add(1), *ptr.add(2), *ptr.add(3)]
-                });
-            IOSurfaceUnlock(self.raw, IOSURFACE_LOCK_READ_ONLY, std::ptr::null_mut());
-            px
+            let pixels = LockedBgra {
+                surface: self,
+                base: IOSurfaceGetBaseAddress(self.raw).cast::<u8>(),
+                stride: IOSurfaceGetBytesPerRow(self.raw),
+            };
+            let width = self.width as usize;
+            let height = self.height as usize;
+            if pixels.base.is_null()
+                || IOSurfaceGetWidth(self.raw) != width
+                || IOSurfaceGetHeight(self.raw) != height
+                || pixels.stride < width.checked_mul(4)?
+                || pixels.stride.checked_mul(height)? > isize::MAX as usize
+            {
+                return None;
+            }
+            Some(pixels)
         }
+    }
+
+    #[cfg(test)]
+    pub fn pixel_bgra(&self, x: usize, y: usize) -> Option<[u8; 4]> {
+        if x >= self.width as usize || y >= self.height as usize {
+            return None;
+        }
+        Some(self.lock_bgra()?.row(y).as_chunks::<4>().0[x])
+    }
+
+    pub fn screenshot_frame(&self) -> Option<std::sync::Arc<gpui::RenderImage>> {
+        let mut bytes = Vec::with_capacity(self.width as usize * self.height as usize * 4);
+        {
+            let pixels = self.lock_bgra()?;
+            for y in 0..self.height as usize {
+                bytes.extend_from_slice(pixels.row(y));
+            }
+        }
+        crate::mpv::opaque_video_frame(self.width, self.height, bytes)
     }
 
     /// Samples a sparse grid of BGRA pixels directly from the unified-memory IOSurface
     /// to compute the ambient letterbox tint without reading back the full frame.
     pub fn sample_ambient_rgba(&self) -> Option<u32> {
-        unsafe {
-            if IOSurfaceLock(self.raw, IOSURFACE_LOCK_READ_ONLY, std::ptr::null_mut()) != 0 {
-                return None;
+        let pixels = self.lock_bgra()?;
+        let mut red = 0u64;
+        let mut green = 0u64;
+        let mut blue = 0u64;
+        let mut count = 0u64;
+        let height = self.height as usize;
+        let step_y = (height / 12).max(1);
+        let step_x = (self.width as usize / 16).max(1);
+        for y in (step_y / 2..height).step_by(step_y) {
+            for px in pixels
+                .row(y)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .skip(step_x / 2)
+                .step_by(step_x)
+            {
+                blue += px[0] as u64;
+                green += px[1] as u64;
+                red += px[2] as u64;
+                count += 1;
             }
-            let base = IOSurfaceGetBaseAddress(self.raw) as *const u8;
-            let stride = IOSurfaceGetBytesPerRow(self.raw);
-            let width = IOSurfaceGetWidth(self.raw);
-            let height = IOSurfaceGetHeight(self.raw);
-            let result = if !base.is_null() && width > 0 && height > 0 && stride >= width * 4 {
-                let mut red = 0u64;
-                let mut green = 0u64;
-                let mut blue = 0u64;
-                let mut count = 0u64;
-                let step_y = (height / 12).max(1);
-                let step_x = (width / 16).max(1);
-                let mut y = step_y / 2;
-                while y < height {
-                    let row = base.add(y * stride);
-                    let mut x = step_x / 2;
-                    while x < width {
-                        let px = row.add(x * 4);
-                        blue += *px as u64;
-                        green += *px.add(1) as u64;
-                        red += *px.add(2) as u64;
-                        count += 1;
-                        x += step_x;
-                    }
-                    y += step_y;
-                }
-                (count > 0).then(|| {
-                    (((red / count) as u32) << 24)
-                        | (((green / count) as u32) << 16)
-                        | (((blue / count) as u32) << 8)
-                        | 0xB0
-                })
-            } else {
-                None
-            };
-            IOSurfaceUnlock(self.raw, IOSURFACE_LOCK_READ_ONLY, std::ptr::null_mut());
-            result
+        }
+        (count > 0).then(|| {
+            (((red / count) as u32) << 24)
+                | (((green / count) as u32) << 16)
+                | (((blue / count) as u32) << 8)
+                | 0xB0
+        })
+    }
+}
+
+struct LockedBgra<'a> {
+    surface: &'a SharedIOSurface,
+    base: *const u8,
+    stride: usize,
+}
+
+impl LockedBgra<'_> {
+    fn row(&self, y: usize) -> &[u8] {
+        assert!(y < self.surface.height as usize);
+        // The lock keeps the mapping valid, and lock_bgra checked the pitch and dimensions.
+        unsafe {
+            std::slice::from_raw_parts(
+                self.base.add(y * self.stride),
+                self.surface.width as usize * 4,
+            )
         }
     }
+}
+
+impl Drop for LockedBgra<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            IOSurfaceUnlock(
+                self.surface.raw,
+                IOSURFACE_LOCK_READ_ONLY,
+                std::ptr::null_mut(),
+            );
+        }
+    }
+}
+
+#[test]
+fn native_screenshot_uses_visible_rows_without_a_cpu_frame() {
+    let surface = SharedIOSurface::create(1, 2).unwrap();
+    let paint = |top: [u8; 4], bottom: [u8; 4]| unsafe {
+        let raw = surface.as_ptr();
+        assert_eq!(IOSurfaceLock(raw, 0, std::ptr::null_mut()), 0);
+        let base = IOSurfaceGetBaseAddress(raw).cast::<u8>();
+        let stride = IOSurfaceGetBytesPerRow(raw);
+        assert!(!base.is_null() && stride > 4);
+        base.cast::<[u8; 4]>().write(top);
+        base.add(stride).cast::<[u8; 4]>().write(bottom);
+        assert_eq!(IOSurfaceUnlock(raw, 0, std::ptr::null_mut()), 0);
+    };
+    // Padded BGRA rows, with an unused alpha channel as in bgr0 video.
+    paint([0, 0, 255, 0], [255, 0, 0, 0]);
+    let frame = surface
+        .screenshot_frame()
+        .expect("native video must support screenshots without a GPUI frame");
+    // The renderer can recycle this slot before the background PNG encoder runs.
+    paint([0, 255, 0, 0], [0, 255, 0, 0]);
+    let next = surface.screenshot_frame().unwrap();
+    assert_eq!(next.as_bytes(0).unwrap(), &[0, 255, 0, 255, 0, 255, 0, 255]);
+    let size = frame.size(0);
+    assert_eq!((size.width.0, size.height.0), (1, 2));
+    assert_eq!(
+        frame.as_bytes(0).unwrap(),
+        &[0, 0, 255, 255, 255, 0, 0, 255]
+    );
 }
 
 impl Clone for SharedIOSurface {
