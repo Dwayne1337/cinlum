@@ -13,6 +13,13 @@ private val playbackTransport by lazy {
     OkHttpClient.Builder().followSslRedirects(false).build()
 }
 
+internal fun PlaybackSessionInfo.reloadSubtitles(
+    refreshed: PlaybackSessionInfo, plexFallback: Boolean
+): Pair<PlaybackSessionInfo, OkHttpClient> {
+    val updated = copy(subtitleStreams = refreshed.subtitleStreams)
+    return updated to updated.playbackHttpClient(plexFallback)
+}
+
 internal fun PlaybackSessionInfo.playbackHttpClient(plexFallback: Boolean = false): OkHttpClient {
     if (isOffline || headers.isEmpty()) return playbackTransport
     // Only the two session roots constructed by core are trusted. A recovered

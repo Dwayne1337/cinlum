@@ -31,6 +31,16 @@ fun Exception.userMessage() = when (this) {
     else -> "Couldn't complete this request. Please try again."
 }
 
+internal class VideoNavigation(private val pages: MutableList<Page>) {
+    var minimized by mutableStateOf<Page.Play?>(null)
+    val current get() = pages.lastOrNull() as? Page.Play ?: minimized
+
+    fun stop() {
+        minimized = null
+        if (pages.lastOrNull() is Page.Play) pages.removeAt(pages.lastIndex)
+    }
+}
+
 class LibraryModel(app: Application) : AndroidViewModel(app) {
     private val playbackPreferences = app.getSharedPreferences("playback", Application.MODE_PRIVATE)
     var automaticPiP by mutableStateOf(playbackPreferences.getBoolean("automaticPiP", true))
@@ -49,7 +59,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
 
     var pairingCode by mutableStateOf<String?>(null)
     val navigation = mutableStateListOf<Page>()
-    var minimizedVideo by mutableStateOf<Page.Play?>(null)
+    internal val video = VideoNavigation(navigation)
     var tab by mutableStateOf(Tab.HOME)
     var settings by mutableStateOf<AppSettings?>(null)
         private set
@@ -200,7 +210,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     fun reload(reset: Boolean = false) {
         refresh?.cancel()
         if (reset) {
-            minimizedVideo = null
+            video.minimized = null
             watchedChanges.clear()
             favorites.clear()
             library = null

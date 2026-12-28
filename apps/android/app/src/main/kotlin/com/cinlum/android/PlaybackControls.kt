@@ -1,9 +1,6 @@
 package com.cinlum.android
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -35,22 +32,22 @@ internal fun PlaybackSessionInfo.musicQuality(provider: ServerType, quality: Aud
         .setQueryParameter("AudioCodec", "mp3").build().toString())
 }
 
-internal class PlaybackControls(private val page: Page.Play) {
+internal class PlaybackControls(private val page: Page.Play, private val item: MediaItem) {
     var position by mutableLongStateOf(0)
     var reloadTracks by mutableIntStateOf(0)
     var sleepAt by mutableLongStateOf(0)
     var stopAtEnd by mutableStateOf(false)
     fun trackKey(session: PlaybackSessionInfo) =
-        "android:${page.media.serverId.length}:${page.media.serverId}:${page.media.id}:${session.versionId}"
+        "android:${item.serverId.length}:${item.serverId}:${item.id}:${session.versionId}"
     var queue by mutableStateOf(page.queue)
     var connected by mutableStateOf(page.room != null)
 
     fun next(model: LibraryModel, next: MediaItem) {
-        val minimized = model.minimizedVideo === page
+        val minimized = model.video.minimized === page
         if ((!minimized && model.navigation.lastOrNull() !== page) || page.room != null) return
         model.playbackStarted(next)
         val following = Page.Play(next, queue = queue.drop(1)).also { it.deadline = sleepAt }
-        if (minimized) model.minimizedVideo = following
+        if (minimized) model.video.minimized = following
         else model.navigation[model.navigation.lastIndex] = following
     }
 

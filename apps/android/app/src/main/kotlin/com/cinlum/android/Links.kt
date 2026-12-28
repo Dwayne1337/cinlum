@@ -1,12 +1,8 @@
 package com.cinlum.android
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -79,9 +75,13 @@ internal fun PendingLink(model: LibraryModel, state: LibraryState) {
         try {
             val host = android.net.Uri.parse(raw).host
             if (host in listOf("stop", "admin")) {
-                if (host == "stop") model.music.stop()
-                if (model.navigation.lastOrNull() is Page.Play) model.navigation.removeAt(model.navigation.lastIndex)
-                if (host == "admin") { model.navigation.clear(); model.tab = Tab.SETTINGS }
+                if (host == "stop") {
+                    model.music.stop()
+                    model.video.stop()
+                } else {
+                    model.navigation.clear()
+                    model.tab = Tab.SETTINGS
+                }
                 model.pendingLink = null
                 return@LaunchedEffect
             }

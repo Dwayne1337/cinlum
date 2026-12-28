@@ -1,13 +1,52 @@
 package com.cinlum.android
 
+import androidx.compose.runtime.mutableStateListOf
 import androidx.media3.common.MimeTypes
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import uniffi.cinlum_core.MediaStream
+import uniffi.cinlum_core.MediaType
+import uniffi.cinlum_core.PlaybackSessionInfo
 import uniffi.cinlum_core.StreamKind
+import uniffi.cinlum_core.UserProfile
 import org.junit.Test
 
 class PlaybackTest {
+    @Test fun stopVideoPreservesTheUnderlyingPageInBothPlayerModes() {
+        val profile = UserProfile("local", "Test", null, null, false, true)
+        val state = LibraryState(profile, listOf(profile), emptyList(), emptyList())
+        val episode = Page.Play(state.playable("server", "1", "First", MediaType.EPISODE))
+        val details = Page.Details("server", "1")
+        val pages = mutableStateListOf<Page>(details)
+        val video = VideoNavigation(pages)
+        pages.add(episode)
+        assertEquals(episode, video.current)
+        video.stop()
+        assertNull(video.current)
+        assertEquals(details, pages.single())
+        video.minimized = episode
+        assertEquals(episode, video.current)
+        video.stop()
+        assertNull(video.current)
+        video.stop()
+        assertEquals(details, pages.single())
+    }
+
+    @Test fun resolvedEpisodesRememberTheSameTracksAsDirectPlayback() {
+        val profile = UserProfile("local", "Test", null, null, false, true)
+        val state = LibraryState(profile, listOf(profile), emptyList(), emptyList())
+        val show = Page.Play(state.playable("server", "show", "Series", MediaType.SHOW))
+        val first = state.playable("server", "1", "First", MediaType.EPISODE)
+        val second = state.playable("server", "2", "Second", MediaType.EPISODE)
+        val session = PlaybackSessionInfo("direct", null, null, true, false, emptyList(), "version",
+            emptyList(), emptyList(), emptyList(), emptyList(), 0, null, null, null)
+        val key = PlaybackControls(show, first).trackKey(session)
+        assertEquals(PlaybackControls(Page.Play(first), first).trackKey(session), key)
+        assertNotEquals(PlaybackControls(show, second).trackKey(session), key)
+        assertNotEquals(PlaybackControls(show, first).trackKey(session.copy(versionId = "other")), key)
+    }
+
     @Test fun changingReadAheadKeepsTheByteLimitAndRestoresAutomatic() {
         val target = BufferTarget(1024)
         assertNull(target.continueLoading(45_000_000, 512))
