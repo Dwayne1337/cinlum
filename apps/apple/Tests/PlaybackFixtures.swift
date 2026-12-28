@@ -75,6 +75,12 @@ enum PlaybackFixtures {
     }
 
     private static func checkFormatScan() throws {
+        for unit in ["versions", "checks"] {
+            let empty = FormatScan.summary(passed: 0, total: 0, unit: unit)
+            precondition(!empty.status.hasPrefix("Passed") && empty.log.hasPrefix("FAIL"))
+            let partial = FormatScan.summary(passed: 1, total: 2, unit: unit)
+            precondition(partial.status == "Passed 1 of 2 \(unit)" && partial.log == "complete 1/2")
+        }
         var scan = FormatScan()
         scan.advance(count: 12, total: nil)
         scan.advance(count: 5, total: nil)
@@ -193,6 +199,7 @@ enum PlaybackFixtures {
             precondition(AppleShaders.mobilePreset("nvscaler", inputGamma: transfer) == "nvscaler")
         }
         precondition(RequestSeasons.parse("1, 2") == [1, 2])
+        precondition(PlaybackDefaults.overlayZoomRange == 0.5...3.0)
         precondition(PlaybackDefaults.zoomPercent(1e100) == 300)
         precondition(PlaybackDefaults.zoomPercent(-1e100) == 50)
         precondition(PlaybackDefaults.zoomPercent(.nan) == 100)
@@ -541,13 +548,18 @@ enum PlaybackFixtures {
         }
         candidate.id = "0"
         precondition(candidate.requestTMDBID == nil && catalog.requestTMDBID == 42)
+        precondition(WatchlistAction(feed: nil, key: "42") == .refresh)
         var feed = ExploreResult(rows: [], configured: true, failedRowIds: [])
         precondition(feed.isSavedOnPlex("42") == false)
+        precondition(WatchlistAction(feed: feed, key: "42") == .add)
         feed.failedRowIds = ["plex-watchlist"]
         precondition(feed.isSavedOnPlex("42") == nil && !feed.suggestionsFailed)
+        precondition(WatchlistAction(feed: feed, key: "42") == .refresh)
         feed.failedRowIds = ["plex-trending"]
         feed.rows = [CatalogRow(id: "plex-watchlist", title: "Saved", source: .plexDiscover, items: [catalog])]
         precondition(feed.isSavedOnPlex("42") == true && feed.isSavedOnPlex("7") == false)
+        precondition(WatchlistAction(feed: feed, key: "42") == .remove)
+        precondition(WatchlistAction(feed: feed, key: "7") == .add)
         precondition(feed.suggestionRows.isEmpty && feed.suggestionsFailed)
         feed.rows.append(CatalogRow(id: "trending", title: "Trending", source: .seerr, items: [catalog]))
         precondition(feed.suggestionRows.map(\.id) == ["trending"])
@@ -591,15 +603,10 @@ enum PlaybackFixtures {
         var opened = movie
         opened.contentRating = "PG"
         opened.genres = ["Documentary"]
-        var current = opened
-        current.title = "Renamed after opening"
         let summaryEdit = try MetadataEditFields.changes(to: opened, title: opened.title, summary: "New summary",
                                                          tagline: "", year: "2020")!
         precondition(summaryEdit == MetadataEditFields(title: nil, sortTitle: nil, summary: "New summary",
             tagline: nil, year: nil, contentRating: nil, genres: nil))
-        current.title = summaryEdit.title ?? current.title
-        current.summary = summaryEdit.summary ?? current.summary
-        precondition(current.title == "Renamed after opening" && current.summary == "New summary")
         let titleEdit = try MetadataEditFields.changes(to: opened, title: "Edited", summary: "", tagline: "", year: "2021")
         precondition(titleEdit?.title == "Edited" && titleEdit?.year == 2021 && titleEdit?.summary == nil)
         let unchanged = try MetadataEditFields.changes(to: opened, title: opened.title, summary: "", tagline: "", year: "2020")
@@ -825,7 +832,7 @@ enum PlaybackFixtures {
         precondition(!room.matches(movie, version: "sd"))
         room.cinlumItemId = "other"
         precondition(!room.matches(movie, version: "hd", allowTitle: true))
-        var profile = "A"
+        let profile = "A"
         let owner = PlaybackOwner(profileID: profile, serverID: "A", itemID: "track", provider: provider)
         precondition(owner.verifiedProvider == provider)
         precondition(PlaybackOwner(profileID: profile, serverID: "B", itemID: "track", provider: provider).verifiedProvider == nil)
@@ -851,11 +858,10 @@ enum PlaybackFixtures {
         reporter.report(10, 100, "playing")
         reporter.report(15, 100, "paused")
         reporter.report(15, 100, "started") // AVPlayer resumes or fallback opens
-        profile = "B"
         reporter.report(20, 100, "playing")
         reporter.report(5, 100, "stopped")
         await reporter.finish()
-        precondition(reports.allSatisfy { $0.0 == owner } && owner.profileID != profile)
+        precondition(reports.allSatisfy { $0.0 == owner })
         precondition(reports.map { $0.1 } == [10, 10, 15, 20, 5])
         precondition(reports.map { $0.2 } == ["started", "playing", "paused", "playing", "stopped"])
         let live = PlaybackReporter(owner: PlaybackOwner(profileID: "A", serverID: "A", itemID: "live", provider: nil)) {
@@ -1657,7 +1663,6 @@ extension PlaybackFixtures {
         precondition(restoredChoice() == .off && pref.audioStreamId == "av-option:commentary")
         replacement.itemKey = "A::movie::first"
         precondition(replacement.preservingAudio(from: pref).audioStreamId == nil)
-        choice = .pendingPlex(subtitle.id)
         choice = .off
         precondition(!choice.confirmReload() && choice.persistedID(selected: "other") == nil)
         pref.subtitleStreamId = AVSubtitleChoice.off.persistedID(selected: "av-option:other")
@@ -1782,8 +1787,9 @@ extension PlaybackFixtures {
         episode.item.serverType = .jellyfin
         episode.item.subtitle = "Example Series"
         await engine.responses.setPlayback(PreparedPlayback(detail: episode, session: session))
+        let offlineVideoID = state.videoID
         await state.playMedia(episode.item)
-        precondition(state.videoID != previous && state.activeVideoItem?.grandparentTitle == "Example Series")
+        precondition(state.videoID != offlineVideoID && state.activeVideoItem?.grandparentTitle == "Example Series")
         precondition(state.roomSharingWarning == nil)
         activity(.paused, 25_000, 100_000)
         precondition(engine.activity == nil)

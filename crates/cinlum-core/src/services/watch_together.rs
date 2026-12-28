@@ -2776,25 +2776,31 @@ mod lifecycle_tests {
     #[test]
     fn retired_connections_cannot_replace_the_new_room_state() {
         let service = WatchTogetherService::new();
-        service.leave_room();
+        let generation = service.begin_room();
         let relay = default_public_relays().remove(0);
-        assert!(
-            apply_joined_snapshot(
-                &service.internals,
-                &relay,
-                &json!({"code":"OLD123"}),
-                0,
-                None
-            )
-            .is_err()
-        );
+        let joined =
+            |code: &str| json!({"code":code,"you":{"peerId":"self"},"room":{"rev":1,"epoch":1}});
+        apply_joined_snapshot(
+            &service.internals,
+            &relay,
+            &joined("ABCDEF"),
+            generation,
+            None,
+        )
+        .unwrap();
+        assert!(matches!(
+            apply_joined_snapshot(&service.internals, &relay, &joined("K7MQ2X"), 0, None),
+            Err(CinlumError::Auth { .. })
+        ));
         apply_room_snapshot(
             &service.internals,
             &service.events,
             &json!({"rev": 100, "epoch": 3}),
             0,
         );
-        assert!(service.current_state().is_none());
+        let current = service.current_state().unwrap();
+        assert_eq!(current.room_code, "ABCDEF");
+        assert_eq!(current.media_epoch, 1);
         assert!(service.drain_events().is_empty());
     }
 }

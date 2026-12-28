@@ -13,6 +13,7 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "ci/github-android-dependencies.py"
+sys.path.insert(0, str(SCRIPT.parent))
 SPEC = importlib.util.spec_from_file_location("cinlum_android_dependency_submission", SCRIPT)
 SUBMISSION = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(SUBMISSION)
@@ -102,6 +103,11 @@ class AndroidDependencySubmissionTests(unittest.TestCase):
                           {"format_version": 1, "packages": []}, {"format_version": 1, "packages": [1]}):
             with self.subTest(inventory=inventory), self.assertRaises(ValueError):
                 SUBMISSION.resolved_dependencies(inventory, self.lock)
+
+    def test_rejects_invalid_format_version_with_valid_packages(self):
+        for version in (True, 1.0, 2):
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                SUBMISSION.resolved_dependencies({**self.inventory, "format_version": version}, self.lock)
 
     def test_rejects_duplicate_and_mismatched_coordinates(self):
         duplicate = copy.deepcopy(self.inventory)

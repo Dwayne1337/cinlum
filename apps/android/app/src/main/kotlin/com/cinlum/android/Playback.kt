@@ -302,7 +302,7 @@ private fun PlayerScreen(
             var speed by remember { mutableDoubleStateOf(if (isMusic) 1.0 else defaults?.speed ?: 1.0) }
             var tracks by remember { mutableStateOf(Tracks.EMPTY) }
             var playing by remember { mutableStateOf(false) }
-            val controls = remember { PlaybackControls(page) }
+            val controls = remember { PlaybackControls(page, item) }
             var panel by remember { mutableStateOf(false) }
             val lifecycle = LocalLifecycleOwner.current.lifecycle
             val buffer = model.settings?.cacheAhead
@@ -334,9 +334,9 @@ private fun PlayerScreen(
                         model.engine.startPlaybackSession(item.serverId, item.id, session.versionId.ifBlank { null }, quality)
                     }
                     val current = player.currentMediaItem?.localConfiguration?.uri?.toString() ?: return@LaunchedEffect
-                    val client = session.playbackHttpClient(item.serverType == ServerType.PLEX && current != session.streamUrl)
+                    val (updated, client) = session.reloadSubtitles(refreshed,
+                        plexFallback = item.serverType == ServerType.PLEX && current != session.streamUrl)
                     val factory = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, OkHttpDataSource.Factory(client)))
-                    val updated = session.copy(subtitleStreams = refreshed.subtitleStreams)
                     player.setMediaSource(factory.createMediaSource(updated.playerItem(current)), player.currentPosition)
                     player.prepare()
                 } catch (_: CinlumException) {

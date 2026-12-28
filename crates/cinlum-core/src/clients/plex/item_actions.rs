@@ -280,10 +280,7 @@ fn optimization_playlist(rows: &[Value]) -> Result<&str> {
 fn choices(rows: Vec<Value>, collection: bool) -> Vec<(String, Action)> {
     rows.into_iter()
         .filter_map(|row| {
-            if matches!(row["smart"].as_bool(), Some(true))
-                || row["smart"].as_i64() == Some(1)
-                || (!collection && row["playlistType"] != "video")
-            {
+            if super::plex_flag(&row["smart"]) || (!collection && row["playlistType"] != "video") {
                 return None;
             }
             let id = key(row["ratingKey"].as_str()?).ok()?.to_string();
@@ -651,6 +648,30 @@ mod tests {
             fields["Item[Location][uri]"],
             "library://films-001/item/%2Flibrary%2Fmetadata%2F123"
         );
+    }
+
+    #[test]
+    fn smart_playlists_and_collections_are_never_editable() {
+        use serde_json::json;
+        for collection in [false, true] {
+            for (smart, editable) in [
+                (json!(true), false),
+                (json!(1), false),
+                (json!("1"), false),
+                (json!(false), true),
+                (json!(0), true),
+                (json!("0"), true),
+            ] {
+                let row = json!({
+                    "ratingKey":"7","title":"Films","playlistType":"video","smart":smart
+                });
+                assert_eq!(
+                    !choices(vec![row], collection).is_empty(),
+                    editable,
+                    "{smart}"
+                );
+            }
+        }
     }
 
     #[test]

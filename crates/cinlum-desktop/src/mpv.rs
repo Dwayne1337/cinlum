@@ -56,10 +56,23 @@ impl RenderSize {
         true
     }
 
-    #[cfg(target_os = "macos")]
-    fn next_settle_deadline(&self, now: Instant) -> Option<Duration> {
-        self.pending
-            .map(|(_, since)| Self::SETTLE.saturating_sub(now.duration_since(since)))
+    #[cfg(any(test, target_os = "macos"))]
+    fn next_render_deadline(
+        &self,
+        now: Instant,
+        redraw_pending: bool,
+        loading: bool,
+    ) -> Option<Duration> {
+        // FILE_LOADED wakes the renderer. Until then it cannot settle a resize.
+        if loading {
+            return None;
+        }
+        let resize = self
+            .pending
+            .map(|(_, since)| Self::SETTLE.saturating_sub(now.duration_since(since)));
+        // A failed target needs a wakeup even if paused. Avoid spinning on persistent failures.
+        let retry = redraw_pending.then_some(Duration::from_millis(50));
+        resize.into_iter().chain(retry).min()
     }
 
     #[cfg(target_os = "macos")]
@@ -609,6 +622,33 @@ fn failed_frame_target_rearms_paused_redraw_until_success() {
     assert!(!dirty.load(Ordering::Acquire) && !redraw.load(Ordering::Acquire));
 }
 
+#[test]
+fn failed_paused_target_schedules_a_retry_without_another_callback() {
+    let mut size = RenderSize::new(640, 360);
+    let now = Instant::now();
+    let dirty = AtomicBool::new(false);
+    let redraw = AtomicBool::new(false);
+    let pending = || redraw.load(Ordering::Acquire);
+    assert_eq!(size.next_render_deadline(now, pending(), false), None);
+    assert_eq!(frame_target(None, &dirty, &redraw), None);
+    let retry = size
+        .next_render_deadline(now, pending(), false)
+        .expect("a paused target failure cannot wait indefinitely for an mpv callback");
+    assert!(!retry.is_zero(), "persistent failure must not spin");
+    assert!(!size.update((960, 540), true, now));
+    let settled = now + RenderSize::SETTLE;
+    assert_eq!(
+        size.next_render_deadline(settled, pending(), false),
+        Some(Duration::ZERO)
+    );
+    assert_eq!(size.next_render_deadline(settled, false, true), None);
+    assert!(size.update((960, 540), true, settled));
+    assert!(dirty.swap(false, Ordering::AcqRel));
+    assert!(redraw.swap(false, Ordering::AcqRel));
+    assert_eq!(frame_target(Some(7), &dirty, &redraw), Some(7));
+    assert_eq!(size.next_render_deadline(settled, pending(), false), None);
+}
+
 struct RenderCore {
     #[cfg(target_os = "macos")]
     api: &'static LibMpvApi,
@@ -786,14 +826,23 @@ impl RenderCore {
             if self.shutdown.load(Ordering::Acquire) {
                 break;
             }
-            let timeout = self
-                .render_size
-                .lock()
-                .unwrap()
-                .next_settle_deadline(Instant::now());
+            let timeout = self.render_size.lock().unwrap().next_render_deadline(
+                Instant::now(),
+                self.redraw_requested.load(Ordering::Acquire),
+                self.media_loading.load(Ordering::Acquire),
+            );
             self.signal.wait(timeout);
         }
     }
+}
+
+pub(crate) fn opaque_video_frame(w: u32, h: u32, mut buf: Vec<u8>) -> Option<Arc<RenderImage>> {
+    // Some decoders emit alpha=0 for bgr0.
+    for pixel in buf.as_chunks_mut::<4>().0 {
+        pixel[3] = 255;
+    }
+    let img = RgbaImage::from_raw(w, h, buf)?;
+    Some(Arc::new(RenderImage::new(smallvec![Frame::new(img)])))
 }
 
 pub struct MpvPlayer {
@@ -1194,6 +1243,17 @@ impl MpvPlayer {
             .and_then(|p| p.latest_surface())
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn screenshot_frame(&self, cpu: Option<Arc<RenderImage>>) -> Option<Arc<RenderImage>> {
+        // Keep the renderer from recycling the selected ring slot until its pixels are copied.
+        let _guard = self.render.render_lock.lock().ok()?;
+        let presenter = self.render.presenter.lock().ok()?;
+        match presenter.as_ref() {
+            Some(presenter) => presenter.latest_surface()?.screenshot_frame(),
+            None => cpu,
+        }
+    }
+
     /// Attaches a macOS Core Animation presenter and starts the dedicated background
     /// render thread so frames bypass main-thread `glReadPixels` and `MetalAtlas` uploads.
     #[cfg(target_os = "macos")]
@@ -1490,7 +1550,7 @@ impl MpvPlayer {
             Some(buf)
         };
         #[cfg(target_os = "macos")]
-        let mut buf = if let Some(gpu) = &self.render.gpu {
+        let buf = if let Some(gpu) = &self.render.gpu {
             #[repr(C)]
             struct Fbo {
                 id: c_int,
@@ -1539,16 +1599,10 @@ impl MpvPlayer {
             software_frame()?
         };
         #[cfg(not(target_os = "macos"))]
-        let mut buf = software_frame()?;
-
-        // Ensure opaque alpha channel (some decoders emit alpha=0 for bgr0)
-        for chunk in buf.as_chunks_mut::<4>().0 {
-            chunk[3] = 255;
-        }
+        let buf = software_frame()?;
 
         self.render.has_video_frame.store(true, Ordering::Release);
-        let img = RgbaImage::from_raw(w, h, buf)?;
-        Some(Arc::new(RenderImage::new(smallvec![Frame::new(img)])))
+        opaque_video_frame(w, h, buf)
     }
 
     fn render_software(&self, w: u32, h: u32, buf: &mut [u8]) -> Option<()> {

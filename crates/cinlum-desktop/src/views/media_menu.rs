@@ -68,6 +68,25 @@ impl Row {
     }
 }
 
+struct PlaybackActions {
+    video: bool,
+    queue: bool,
+    playable: bool,
+}
+
+fn playback_actions(kind: MediaType, active_audio: bool) -> PlaybackActions {
+    let video = matches!(
+        kind,
+        MediaType::Movie | MediaType::Episode | MediaType::Clip
+    );
+    let track = kind == MediaType::Track;
+    PlaybackActions {
+        video,
+        queue: video || (track && active_audio),
+        playable: video || track,
+    }
+}
+
 pub struct Menu {
     item: Option<MediaItem>,
     catalog: Option<CatalogItem>,
@@ -352,11 +371,11 @@ impl Menu {
         };
         let plex = i.server_type == ServerType::Plex;
         let manage = app.can_manage_server(&i.server_id);
-        let video = matches!(
-            i.media_type,
-            MediaType::Movie | MediaType::Episode | MediaType::Clip
-        );
-        let playable = video || i.media_type == MediaType::Track;
+        let PlaybackActions {
+            video,
+            queue,
+            playable,
+        } = playback_actions(i.media_type, app.active_audio.is_some());
         let show = i.media_type == MediaType::Show;
         if playable || show || i.media_type == MediaType::Album {
             rows.push(Row::new(
@@ -377,7 +396,7 @@ impl Menu {
             ));
         }
         rows.push(Row::new("icons/copy.svg", "Share…", Action::Share));
-        if video || (i.media_type == MediaType::Track && app.active_audio.is_some()) {
+        if queue {
             rows.push(
                 Row::new("icons/skip-forward.svg", "Play Next", Action::Queue(true)).section(),
             );
@@ -446,7 +465,7 @@ impl Menu {
                 Action::Plex(Plex::Dismiss),
             ));
         }
-        if video || (i.media_type == MediaType::Track && app.active_audio.is_some()) {
+        if playable {
             rows.push(Row::new(
                 "icons/download.svg",
                 "Save File",
@@ -1271,6 +1290,23 @@ pub fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn saving_a_track_is_independent_of_the_audio_queue() {
+        for active in [true, false] {
+            let track = playback_actions(MediaType::Track, active);
+            assert_eq!(track.queue, active);
+            assert!(track.playable);
+            for kind in [MediaType::Movie, MediaType::Episode, MediaType::Clip] {
+                let video = playback_actions(kind, active);
+                assert!(video.queue && video.playable);
+            }
+            for kind in [MediaType::Show, MediaType::Album, MediaType::Folder] {
+                let container = playback_actions(kind, active);
+                assert!(!container.queue && !container.playable);
+            }
+        }
+    }
+
     #[test]
     fn watchlist_tracks_the_series_match_for_seasons_and_episodes() {
         let mut item: MediaItem = serde_json::from_value(serde_json::json!({

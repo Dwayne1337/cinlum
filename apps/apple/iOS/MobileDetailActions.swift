@@ -107,16 +107,24 @@ struct MobileDetailActions: View {
                 }
             }
             if let key = item.plexDiscoverKey, appState.servers.contains(where: { $0.serverType == .plex }) {
-                let saved = appState.exploreResult?.isSavedOnPlex(key) == true
-                Button(saved ? "Remove from Watchlist" : "Add to Watchlist", systemImage: saved ? "bookmark.slash" : "bookmark") {
-                    let revision = appState.profileRevision
-                    changingWatchlist = true
-                    Task {
-                        await appState.setWatchlist(key, add: !saved, revision: revision)
-                        changingWatchlist = false
+                let action = WatchlistAction(feed: appState.exploreResult, key: key)
+                if action == .refresh {
+                    Button("Refresh watchlist", systemImage: "arrow.clockwise") {
+                        Task { await appState.refreshExplore() }
                     }
+                    .disabled(changingWatchlist || appState.isLoadingExplore)
+                } else {
+                    Button(action == .remove ? "Remove from Watchlist" : "Add to Watchlist",
+                           systemImage: action == .remove ? "bookmark.slash" : "bookmark") {
+                        let revision = appState.profileRevision
+                        changingWatchlist = true
+                        Task {
+                            await appState.setWatchlist(key, add: action == .add, revision: revision)
+                            changingWatchlist = false
+                        }
+                    }
+                    .disabled(changingWatchlist || appState.isLoadingExplore)
                 }
-                .disabled(changingWatchlist || appState.isLoadingExplore)
             }
         }
     }

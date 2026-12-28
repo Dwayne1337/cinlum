@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
+unset CARGO_BUILD_TARGET
 
 if [[ "$(uname -s)" == "Darwin" ]] && ! command -v xcodegen >/dev/null; then
     echo "ERROR: Install XcodeGen with 'brew install xcodegen' (see docs/BUILDING.md)." >&2

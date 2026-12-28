@@ -1808,8 +1808,13 @@ impl CinlumEngine {
             known_for: vec![],
             library_incomplete: false,
         });
-        let mut success =
-            !result.known_for.is_empty() || result.biography.is_some() || result.birthday.is_some();
+        let mut success = !result.known_for.is_empty()
+            || result.biography.is_some()
+            || result.birthday.is_some()
+            || result
+                .birthplace
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
         let mut last_error = None;
         for item in local {
             match item {
@@ -2370,11 +2375,6 @@ impl CinlumEngine {
 
     pub async fn admin_get_dashboard(&self, server_id: String) -> Result<AdminDashboardSnapshot> {
         let server = self.admin_server(&server_id).await?;
-        if server.server_type != ServerType::Plex {
-            return Err(CinlumError::InvalidInput {
-                message: "Server Admin dashboard requires a Plex server".into(),
-            });
-        }
         let token = self
             .plex_owner(&server)?
             .map(|(token, _)| token)
@@ -6976,7 +6976,7 @@ mod home_tests {
     }
 
     #[tokio::test]
-    async fn person_biography_survives_incomplete_library_and_confirmed_absence() {
+    async fn person_metadata_survives_incomplete_library_and_confirmed_absence() {
         let dir = tempfile::tempdir().unwrap();
         let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -6993,11 +6993,7 @@ mod home_tests {
                 ..Default::default()
             })
             .unwrap();
-        for (page, incomplete) in [
-            (r#"{}"#, true),
-            (r#"{"Items":[],"TotalRecordCount":1}"#, true),
-            (r#"{"Items":[]}"#, false),
-        ] {
+        let lookup = async |page: &str, metadata: &str| {
             let person = PersonCredit {
                 id: "tmdb:42".into(),
                 name: "Actor".into(),
@@ -7012,7 +7008,7 @@ mod home_tests {
                     let body = if req.starts_with("GET /Persons?") {
                         page
                     } else if req.starts_with("GET /api/v1/person/42 ") {
-                        r#"{"id":42,"biography":"Biography"}"#
+                        metadata
                     } else {
                         assert!(req.starts_with("GET /api/v1/person/42/combined_credits "));
                         "{}"
@@ -7025,10 +7021,30 @@ mod home_tests {
             })
             .await
             .unwrap();
-            let detail = detail.unwrap();
+            detail
+        };
+        for (page, incomplete) in [
+            (r#"{}"#, true),
+            (r#"{"Items":[],"TotalRecordCount":1}"#, true),
+            (r#"{"Items":[]}"#, false),
+        ] {
+            let detail = lookup(page, r#"{"id":42,"biography":"Biography"}"#)
+                .await
+                .unwrap();
             assert_eq!(detail.biography.as_deref(), Some("Biography"));
             assert_eq!(detail.library_incomplete, incomplete);
         }
+        for metadata in [r#"{"id":42}"#, r#"{"id":42,"placeOfBirth":"  "}"#] {
+            assert!(matches!(
+                lookup("{}", metadata).await,
+                Err(CinlumError::Protocol { .. })
+            ));
+        }
+        let detail = lookup("{}", r#"{"id":42,"placeOfBirth":"Paris"}"#)
+            .await
+            .unwrap();
+        assert_eq!(detail.birthplace.as_deref(), Some("Paris"));
+        assert!(detail.library_incomplete);
     }
 
     #[tokio::test]
@@ -8120,6 +8136,26 @@ mod home_tests {
         assert!(start.elapsed() < Duration::from_secs(5));
         assert_eq!(healthy.hubs.len(), 1);
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn dashboard_requires_an_owned_plex_server_before_probing_the_route() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        for (kind, owned) in [
+            (ServerType::Plex, false),
+            (ServerType::Jellyfin, true),
+            (ServerType::Emby, true),
+        ] {
+            let mut source = server("http://127.0.0.1:1".into(), "fixture");
+            source.server_type = kind;
+            source.is_owned = owned;
+            engine.add_manual_server(source).unwrap();
+            assert!(matches!(
+                engine.admin_get_dashboard("fixture".into()).await,
+                Err(CinlumError::Auth { .. })
+            ));
+        }
     }
 
     #[tokio::test]

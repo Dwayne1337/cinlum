@@ -188,14 +188,14 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
     }
     if (current is Page.Play && current.media.mediaType == MediaType.TRACK) {
         LaunchedEffect(current) {
-            model.minimizedVideo = null
+            model.video.minimized = null
             model.music.start(current, state.profile.id)
             pop()
             if (nav.lastOrNull() != Page.Music) nav.add(Page.Music)
         }
         return
     }
-    val video = current as? Page.Play ?: model.minimizedVideo
+    val video = model.video.current
     val mini = current !is Page.Play && video != null
     val inPiP = rememberPictureInPictureMode()
     var actions by remember { mutableStateOf<MediaItem?>(null) }
@@ -364,7 +364,7 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
         // between two navigation destinations would release ExoPlayer.
         if (video != null) key(video) {
             LaunchedEffect(video) {
-                if (!mini) model.minimizedVideo = null
+                if (!mini) model.video.minimized = null
                 model.music.stop()
             }
             // The system PiP window already provides the thumbnail bounds.
@@ -374,15 +374,15 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
             Box(bounds.background(Color.Black)) {
                 Playback(model, video, mini, inPiP, back = {
                     if (mini) {
-                        model.minimizedVideo = null
+                        model.video.minimized = null
                         model.reload()
                     } else back()
                 }, resize = {
                     if (mini) {
                         nav.add(video)
-                        model.minimizedVideo = null
+                        model.video.minimized = null
                     } else if (nav.lastOrNull() === video) {
-                        model.minimizedVideo = video
+                        model.video.minimized = video
                         pop()
                     }
                 })

@@ -14,6 +14,8 @@ import re
 import subprocess
 from urllib.parse import quote
 
+from android_inventory import coordinate_parts, inventory_packages
+
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = "apps/android/app/build.gradle.kts"
 LOCKFILE = "apps/android/app/gradle.lockfile"
@@ -21,22 +23,9 @@ INVENTORY = "licenses/android-dependencies.json"
 SCOPES = frozenset({
     "releaseRuntimeClasspath", "debugUnitTestRuntimeClasspath", "debugAndroidTestRuntimeClasspath",
 })
-MAVEN_PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,255}\Z")
-MAVEN_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+~-]{0,255}\Z")
 # AGP locks internal tooling configurations such as _internal-unified-test-platform-core.
 # Only exact names in SCOPES are published.
 GRADLE_SCOPE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*\Z")
-
-
-def coordinate_parts(identifier):
-    if not isinstance(identifier, str):
-        raise ValueError("Maven coordinates must be strings")
-    fields = identifier.split(":")
-    if (len(fields) != 3 or not all(MAVEN_PART.fullmatch(value) for value in fields[:2])
-            or not MAVEN_VERSION.fullmatch(fields[2]) or fields[2].endswith("+")
-            or fields[2] in {"latest.release", "latest.integration"}):
-        raise ValueError(f"Invalid or unresolved Maven coordinate: {identifier!r}")
-    return fields
 
 
 def locked_scopes(text):
@@ -72,22 +61,9 @@ def locked_scopes(text):
 
 
 def resolved_dependencies(inventory, lock_text):
-    if (not isinstance(inventory, dict) or type(inventory.get("format_version")) is not int
-            or inventory["format_version"] != 1 or not isinstance(inventory.get("packages"), list)
-            or not inventory["packages"]):
-        raise ValueError("Android dependency inventory is missing or has an unsupported format")
     actual_scopes = {}
     resolved = {}
-    for package in inventory["packages"]:
-        if not isinstance(package, dict):
-            raise ValueError("Android dependency inventory contains an invalid package")
-        fields = [package.get(key) for key in ("group", "name", "version")]
-        if not all(isinstance(value, str) for value in fields):
-            raise ValueError("Android dependency inventory contains incomplete coordinates")
-        identifier = ":".join(fields)
-        coordinate_parts(identifier)
-        if package.get("id") != identifier or identifier in actual_scopes:
-            raise ValueError("Android dependency inventory contains mismatched or duplicate coordinates")
+    for identifier, fields, package in inventory_packages(inventory):
         scopes = package.get("scopes")
         if (not isinstance(scopes, list) or not scopes or not all(isinstance(scope, str) for scope in scopes)
                 or len(scopes) != len(set(scopes)) or not set(scopes) <= SCOPES):

@@ -5,6 +5,11 @@ import Foundation
 /// The device format check narrows malformed pages down to individual items.
 /// Stop retrying when even single-item requests repeatedly fail to parse.
 struct FormatScan {
+    static func summary(passed: Int, total: Int, unit: String) -> (status: String, log: String) {
+        guard total > 0 else { return ("No \(unit) to run", "FAIL no \(unit) to run") }
+        return ("Passed \(passed) of \(total) \(unit)", "complete \(passed)/\(total)")
+    }
+
     private(set) var offset = 0
     private(set) var limit = 500
     private var total: Int?
@@ -401,6 +406,8 @@ extension UserProfile {
 }
 
 extension PlaybackDefaults {
+    static let overlayZoomRange = 0.5...3.0
+
     static func zoomPercent(_ zoom: Double) -> Int {
         let bounded = zoom.isFinite ? min(3, max(0.5, zoom)) : 1
         return Int((bounded * 100).rounded())

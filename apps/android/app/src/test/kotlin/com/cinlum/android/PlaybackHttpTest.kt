@@ -82,6 +82,27 @@ class PlaybackHttpTest {
         assertThrows(IOException::class.java) { captions.request("$cdn&X-Plex-Token=fixture") }
     }
 
+    @Test fun reloadedSidecarsKeepThePlayingRouteAndDoNotInheritItsHeaders() {
+        val hls = "https://transcode.example.invalid/master.m3u8"
+        val session = PlaybackSessionInfo(stream, hls, null, true, false, listOf(KeyValue(name, "fixture")),
+            "1", emptyList(), emptyList(), emptyList(), emptyList(), 0, null, null, null)
+        val url = "$subtitle?X-Plex-Token=fixture"
+        val track = MediaStream("sub", 1, StreamKind.SUBTITLE, "vtt", "New", null, null,
+            false, false, false, true, url, null, null, null, null)
+        val refreshed = session.copy(streamUrl = cdn, headers = listOf(KeyValue(name, "new")),
+            subtitleStreams = listOf(track))
+        for (fallback in listOf(false, true)) {
+            val (updated, client) = session.reloadSubtitles(refreshed, fallback)
+            assertEquals(session.copy(subtitleStreams = listOf(track)), updated)
+            val scoped = client.networkInterceptors.single() as PlaybackHeaders
+            fun header(target: String) = scoped.forExchange(target.toHttpUrl(),
+                Request.Builder().url(target).build()).header(name)
+            assertEquals("fixture", header(if (fallback) hls else stream))
+            assertNull(header(url))
+            assertNull(header(cdn))
+        }
+    }
+
     @Test fun actualPlexRetryScopesRequestsToTheTranscoder() {
         val file = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val transcoder = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)

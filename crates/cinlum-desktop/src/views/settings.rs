@@ -617,44 +617,9 @@ fn render_playback(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
                         this,
                         "quality",
                         quality_label(s.transcode_quality),
-                        vec![
-                            (
-                                "Original",
-                                SettingValue::Quality(TranscodeQuality::Original),
-                            ),
-                            (
-                                "1080p · 20 Mbps",
-                                SettingValue::Quality(TranscodeQuality::P1080Mbps20),
-                            ),
-                            (
-                                "1080p · 12 Mbps",
-                                SettingValue::Quality(TranscodeQuality::P1080Mbps12),
-                            ),
-                            (
-                                "1080p · 8 Mbps",
-                                SettingValue::Quality(TranscodeQuality::P1080Mbps8),
-                            ),
-                            (
-                                "720p · 4 Mbps",
-                                SettingValue::Quality(TranscodeQuality::P720Mbps4),
-                            ),
-                            (
-                                "720p · 2 Mbps",
-                                SettingValue::Quality(TranscodeQuality::P720Mbps2),
-                            ),
-                            (
-                                "480p · 1.5 Mbps",
-                                SettingValue::Quality(TranscodeQuality::P480Mbps1_5),
-                            ),
-                            (
-                                "360p · 720 Kbps",
-                                SettingValue::Quality(TranscodeQuality::P360Kbps720),
-                            ),
-                            (
-                                "240p · 320 Kbps",
-                                SettingValue::Quality(TranscodeQuality::P240Kbps320),
-                            ),
-                        ],
+                        streaming_qualities()
+                            .map(|(quality, label)| (label, SettingValue::Quality(quality)))
+                            .collect(),
                         p,
                         cx,
                     ),
@@ -695,7 +660,7 @@ fn render_playback(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
                 setting_row(
                     "Hardware Decoding",
                     "Use your graphics processor for smoother, more efficient playback",
-                    toggle_button(
+                    toggle_switch(
                         "set-hwdec",
                         s.hardware_decoding,
                         p,
@@ -711,7 +676,7 @@ fn render_playback(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
                 setting_row(
                     "Audio Passthrough",
                     "Pass AC3 / EAC3 / DTS / TrueHD bitstreams directly",
-                    toggle_button(
+                    toggle_switch(
                         "set-passthru",
                         s.audio_passthrough,
                         p,
@@ -751,7 +716,7 @@ fn render_playback(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
                 setting_row(
                     "Auto-Play Next Episode",
                     "Automatically start the next episode at end of playback",
-                    toggle_button(
+                    toggle_switch(
                         "set-autoplay",
                         s.auto_play_next,
                         p,
@@ -1010,7 +975,7 @@ fn render_playback_defaults(
         setting_row(
             "Remember Tracks per Title",
             "Restore audio, subtitles and sync for each title",
-            toggle_button(
+            toggle_switch(
                 "set-remember-tracks",
                 s.remember_tracks_per_title,
                 p,
@@ -1149,7 +1114,7 @@ fn render_playback_defaults(
         setting_row(
             "Ambient Lighting",
             "Extend video colors around the picture",
-            toggle_button(
+            toggle_switch(
                 "set-ambient",
                 s.ambient_lighting,
                 p,
@@ -1164,7 +1129,7 @@ fn render_playback_defaults(
         setting_row(
             "Loudness Normalization",
             "Keep audio levels more consistent",
-            toggle_button(
+            toggle_switch(
                 "set-normalization",
                 s.loudness_normalization,
                 p,
@@ -1291,7 +1256,7 @@ fn discord_setting(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
     setting_row(
         "Discord Rich Presence",
         "Show what you are watching on Discord",
-        toggle_button(
+        toggle_switch(
             "set-discord",
             this.settings.discord_rpc_enabled,
             p,
@@ -1328,7 +1293,7 @@ fn render_services(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
                     } else {
                         "Paired playback controls over unencrypted WebSocket. Use only on a trusted network."
                     },
-                    toggle_button("set-companion", this.settings.companion_remote_enabled, p, |app, _, cx| app.toggle_remote(cx), cx),
+                    toggle_switch("set-companion", this.settings.companion_remote_enabled, p, |app, _, cx| app.toggle_remote(cx), cx),
                     p,
                 ),
                 div()
@@ -1354,7 +1319,7 @@ fn render_services(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
                     .when(http, |el| el.child(setting_row(
                         "Allow HTTP for this Seerr address",
                         "HTTP sends your API key and requests in cleartext. Anyone who can observe the connection can read them. Use HTTPS unless you trust this network.",
-                        toggle_button("seerr-http-consent", allowed, p, |app, _, cx| {
+                        toggle_switch("seerr-http-consent", allowed, p, |app, _, cx| {
                             let url = app.settings_seerr_url_input.read(cx).text();
                             app.seerr_http_consent = if crate::state::seerr_permission(url, app.seerr_http_consent.as_deref()).is_some() {
                                 None
@@ -2766,6 +2731,22 @@ pub(super) fn cache_label(target: CacheAhead) -> &'static str {
     }
 }
 
+pub(super) fn streaming_qualities() -> impl Iterator<Item = (TranscodeQuality, &'static str)> {
+    [
+        TranscodeQuality::Original,
+        TranscodeQuality::P1080Mbps20,
+        TranscodeQuality::P1080Mbps12,
+        TranscodeQuality::P1080Mbps8,
+        TranscodeQuality::P720Mbps4,
+        TranscodeQuality::P720Mbps2,
+        TranscodeQuality::P480Mbps1_5,
+        TranscodeQuality::P360Kbps720,
+        TranscodeQuality::P240Kbps320,
+    ]
+    .into_iter()
+    .map(|quality| (quality, quality_label(quality)))
+}
+
 fn quality_label(quality: TranscodeQuality) -> &'static str {
     match quality {
         TranscodeQuality::Original => "Original",
@@ -2834,14 +2815,4 @@ fn setting_select(
         },
         cx,
     )
-}
-
-fn toggle_button(
-    id: &'static str,
-    on: bool,
-    p: Palette,
-    on_click: impl Fn(&mut CinlumApp, &mut gpui::Window, &mut Context<CinlumApp>) + 'static,
-    cx: &mut Context<CinlumApp>,
-) -> AnyElement {
-    toggle_switch(id, on, p, on_click, cx)
 }

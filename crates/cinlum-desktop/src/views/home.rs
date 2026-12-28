@@ -77,13 +77,30 @@ fn refresh_feedback_covers_fast_responses_and_waits_for_slow_servers() {
     assert!(!refreshing(&refresh, false));
 }
 
-fn show_failure_alone(
-    refresh: &crate::state::Refresh,
-    failed: bool,
-    hidden: bool,
-    healthy: bool,
-) -> bool {
-    failed && !refresh.loading() && !hidden && !healthy
+#[derive(Debug, PartialEq, Eq)]
+enum HomeFeedback {
+    Loading,
+    Retry,
+    Idle,
+}
+
+fn home_feedback(refresh: &crate::state::Refresh, feedback: bool, failed: bool) -> HomeFeedback {
+    if refreshing(refresh, feedback) {
+        HomeFeedback::Loading
+    } else if failed {
+        HomeFeedback::Retry
+    } else {
+        HomeFeedback::Idle
+    }
+}
+
+#[test]
+fn failed_refresh_keeps_home_content_until_the_retry_banner_is_visible() {
+    let mut refresh = crate::state::Refresh::default();
+    let request = refresh.start(1);
+    assert!(refresh.finish(request));
+    assert_eq!(home_feedback(&refresh, true, true), HomeFeedback::Loading);
+    assert_eq!(home_feedback(&refresh, false, true), HomeFeedback::Retry);
 }
 
 #[test]
@@ -91,11 +108,10 @@ fn partial_home_failure_keeps_loading_until_the_last_server_finishes() {
     let mut refresh = crate::state::Refresh::default();
     let request = refresh.start(2);
     assert!(refresh.finish(request));
-    assert!(!show_failure_alone(&refresh, true, false, false));
+    assert_eq!(home_feedback(&refresh, false, true), HomeFeedback::Loading);
     assert!(refresh.finish(request));
-    assert!(show_failure_alone(&refresh, true, false, false));
-    assert!(!show_failure_alone(&refresh, true, true, false));
-    assert!(!show_failure_alone(&refresh, false, false, false));
+    assert_eq!(home_feedback(&refresh, false, true), HomeFeedback::Retry);
+    assert_eq!(home_feedback(&refresh, false, false), HomeFeedback::Idle);
 }
 
 pub fn render_home(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> AnyElement {
@@ -126,7 +142,6 @@ fn home_content(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> An
         .flex_col()
         .gap(px(24.0));
 
-    // Top bar
     content = content.child(
         div()
             .flex_none()
@@ -147,7 +162,12 @@ fn home_content(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> An
         })
         .chain(this.home_refresh.error.iter().cloned())
         .collect::<Vec<_>>();
-    if !errors.is_empty() && !refreshing(&this.home_refresh, this.home_refresh_feedback) {
+    let feedback = home_feedback(
+        &this.home_refresh,
+        this.home_refresh_feedback,
+        !errors.is_empty(),
+    );
+    if feedback == HomeFeedback::Retry {
         content = content.child(retry_banner(
             format!("Could not refresh Home: {}", errors.join(" • ")),
             refresh_home,
@@ -162,14 +182,10 @@ fn home_content(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> An
 
     if hubs.is_empty() {
         let hidden = !crate::state::ordered_home_hubs(&this.all_hubs, &this.settings).is_empty();
-        if show_failure_alone(
-            &this.home_refresh,
-            !errors.is_empty(),
-            hidden,
-            crate::state::has_healthy_home_items(&this.all_hubs, &this.server_statuses),
-        ) {
+        if feedback == HomeFeedback::Retry && !hidden {
             return content.into_any_element();
         }
+        let loading = feedback == HomeFeedback::Loading;
         content = content.child(
             div()
                 .w_full()
@@ -186,7 +202,7 @@ fn home_content(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> An
                         .text_size(px(16.0))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(p.text)
-                        .child(if this.home_refresh.loading() {
+                        .child(if loading {
                             "Loading your libraries..."
                         } else if hidden {
                             "No Home Sections Visible"
@@ -194,7 +210,7 @@ fn home_content(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> An
                             "No items in your home libraries yet"
                         }),
                 )
-                .when(hidden && !this.home_refresh.loading(), |el| {
+                .when(hidden && !loading, |el| {
                     el.child(
                         div()
                             .text_size(px(13.0))

@@ -90,7 +90,10 @@ class BuildPathTests(unittest.TestCase):
             (tools / name).symlink_to(shutil.which(name))
         for name in ("cargo", "uname", "xcrun", "xcodebuild", "swiftc", "build-desktop.sh", "check-home-loading.sh"):
             stub = (script.parent if name.endswith(".sh") else tools) / name
-            stub.write_text('#!/bin/bash\necho "${0##*/}" >> "$LOG"\nif [[ ${0##*/} == uname ]]; then echo "$OS"; fi\n')
+            stub.write_text('#!/bin/bash\n'
+                            '[[ ${0##*/} != cargo || -z "${CARGO_BUILD_TARGET+x}" ]] || exit 1\n'
+                            'echo "${0##*/}" >> "$LOG"\n'
+                            'if [[ ${0##*/} == uname ]]; then echo "$OS"; fi\n')
             stub.chmod(0o755)
         apple = self.project / "apps/apple"
         (apple / "project.yml").touch()
@@ -109,7 +112,8 @@ class BuildPathTests(unittest.TestCase):
                 generator.chmod(0o755)
             log = self.root / platform
             result = subprocess.run(["/bin/bash", str(script)], cwd=self.root, capture_output=True,
-                                    text=True, env={"PATH": str(tools), "OS": platform, "LOG": str(log)})
+                                    text=True, env={"PATH": str(tools), "OS": platform, "LOG": str(log),
+                                                   "CARGO_BUILD_TARGET": "aarch64-apple-ios"})
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(log.read_text().splitlines().count("swiftc"), 2 if platform == "Darwin" else 0)
             if platform == "Darwin":

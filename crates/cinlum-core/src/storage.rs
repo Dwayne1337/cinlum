@@ -847,13 +847,20 @@ impl Storage {
         let id = uuid::Uuid::new_v4().to_string();
         let pin_hash = pin.map(|p| hash_pin(&p));
         let conn = self.conn.lock().unwrap();
-        if conn.query_row("SELECT EXISTS(SELECT 1 FROM profiles WHERE plex_home_uuid IS NULL AND name=?1 COLLATE NOCASE)", [&name], |r| r.get::<_,bool>(0))? {
-            return Err(CinlumError::InvalidInput { message: "A Cinlum profile with that name already exists.".into() });
-        }
-        conn.execute(
-            "INSERT INTO profiles (id, name, avatar_url, plex_home_uuid, pin_hash, is_active) VALUES (?1, ?2, ?3, ?4, ?5, 0)",
-            params![id, name, avatar_url, plex_home_uuid, pin_hash],
+        // A second engine can share this database. Check the name under the same
+        // SQLite write lock as the insert, including case-insensitive matches.
+        let inserted = conn.execute(
+            "INSERT INTO profiles (id, name, avatar_url, plex_home_uuid, pin_hash, is_active)
+             SELECT ?1, ?2, ?3, NULL, ?4, 0 WHERE NOT EXISTS (
+                 SELECT 1 FROM profiles WHERE plex_home_uuid IS NULL AND name=?2 COLLATE NOCASE
+             )",
+            params![id, name, avatar_url, pin_hash],
         )?;
+        if inserted == 0 {
+            return Err(CinlumError::InvalidInput {
+                message: "A Cinlum profile with that name already exists.".into(),
+            });
+        }
         Ok(UserProfile {
             id,
             name,
@@ -3150,6 +3157,56 @@ mod tests {
                 });
             }
         });
+    }
+
+    #[test]
+    fn concurrent_profile_creation_rechecks_the_name_after_another_writer_commits() {
+        use std::sync::{OnceLock, mpsc};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = database_path(dir.path());
+        let store = Storage::open(&path).unwrap();
+        let mut writer = Connection::open(&path).unwrap();
+        let tx = writer.transaction().unwrap();
+        tx.execute("INSERT INTO profiles(id,name) VALUES ('first','Guest')", [])
+            .unwrap();
+
+        // SQLite's busy callback takes a function pointer. Hold the contender
+        // at its first write until the other connection has committed.
+        static BLOCKED: OnceLock<mpsc::Sender<mpsc::Sender<()>>> = OnceLock::new();
+        let (signal, waiting) = mpsc::channel();
+        BLOCKED.set(signal).unwrap();
+        store
+            .conn
+            .lock()
+            .unwrap()
+            .busy_handler(Some(|attempt| {
+                if attempt != 0 {
+                    return false;
+                }
+                let (resume, ready) = mpsc::channel();
+                BLOCKED.get().unwrap().send(resume).is_ok()
+                    && ready.recv_timeout(Duration::from_secs(5)).is_ok()
+            }))
+            .unwrap();
+        std::thread::scope(|scope| {
+            let contender =
+                scope.spawn(|| store.create_profile(" guest ".into(), None, None, None));
+            let resume = waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+            tx.commit().unwrap();
+            resume.send(()).unwrap();
+            assert!(matches!(
+                contender.join().unwrap(),
+                Err(CinlumError::InvalidInput { message }) if message.contains("already exists")
+            ));
+        });
+        drop(store);
+        let reopened = Storage::open(&path).unwrap();
+        let profiles = reopened.list_profiles().unwrap();
+        assert_eq!(profiles.len(), 2);
+        assert_eq!(profiles[1].id, "first");
+        assert_eq!(reopened.switch_profile("guest", None).unwrap().id, "first");
     }
 
     #[test]

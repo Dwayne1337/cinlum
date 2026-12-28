@@ -5,7 +5,7 @@ use crate::{
     state::{PlayerPanel, VideoFit},
     theme::{Palette, format_duration_ms},
 };
-use cinlum_core::{AudioChannelLimit, TranscodeQuality};
+use cinlum_core::AudioChannelLimit;
 use gpui::{AnyElement, Context, MouseButton, SharedString, Window, div, prelude::*, px};
 use std::sync::Arc;
 
@@ -399,17 +399,7 @@ pub fn render_panel(
                     }
                 }
                 rows.push(section(p, "Streaming quality"));
-                for (quality, label) in [
-                    (TranscodeQuality::Original, "Original"),
-                    (TranscodeQuality::P1080Mbps20, "1080p · 20 Mbps"),
-                    (TranscodeQuality::P1080Mbps12, "1080p · 12 Mbps"),
-                    (TranscodeQuality::P1080Mbps8, "1080p · 8 Mbps"),
-                    (TranscodeQuality::P720Mbps4, "720p · 4 Mbps"),
-                    (TranscodeQuality::P720Mbps2, "720p · 2 Mbps"),
-                    (TranscodeQuality::P480Mbps1_5, "480p · 1.5 Mbps"),
-                    (TranscodeQuality::P360Kbps720, "360p · 720 Kbps"),
-                    (TranscodeQuality::P240Kbps320, "240p · 320 Kbps"),
-                ] {
+                for (quality, label) in super::settings::streaming_qualities() {
                     rows.push(popover_row(
                         format!("quality-{quality:?}"),
                         label.into(),

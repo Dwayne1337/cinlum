@@ -303,19 +303,22 @@ impl PlexClient {
         Ok(servers)
     }
 
-    pub async fn get_home_users(&self, auth_token: &str) -> Result<Vec<UserProfile>> {
-        let resp: Value = self
+    async fn home_members(&self, token: &str) -> Result<Value> {
+        Ok(self
             .http
             .get(format!("{}/api/v2/home/users", self.account_base))
-            .headers(self.base_headers(Some(auth_token)))
+            .headers(self.base_headers(Some(token)))
             .send()
             .await?
             .error_for_status()?
-            .json()
-            .await?;
+            .json::<Value>()
+            .await?)
+    }
 
+    pub async fn get_home_users(&self, auth_token: &str) -> Result<Vec<UserProfile>> {
+        let resp = self.home_members(auth_token).await?;
         let mut users = Vec::new();
-        if let Some(arr) = resp["users"].as_array().or_else(|| resp.as_array()) {
+        if let Some(arr) = home_rows(&resp) {
             for u in arr {
                 let uuid = u["uuid"].as_str().unwrap_or("").to_string();
                 if uuid.is_empty() {
@@ -373,18 +376,8 @@ impl PlexClient {
     }
 
     async fn home_user_record(&self, token: &str, uuid: &str) -> Result<Value> {
-        let response: Value = self
-            .http
-            .get(format!("{}/api/v2/home/users", self.account_base))
-            .headers(self.base_headers(Some(token)))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        response["users"]
-            .as_array()
-            .or_else(|| response.as_array())
+        let response = self.home_members(token).await?;
+        home_rows(&response)
             .into_iter()
             .flatten()
             .find(|user| user["uuid"].as_str() == Some(uuid))
@@ -406,13 +399,7 @@ impl PlexClient {
                 message: "Enter this profile’s Plex PIN.".into(),
             });
         }
-        let id = user["id"]
-            .as_i64()
-            .map(|id| id.to_string())
-            .or_else(|| user["id"].as_str().map(str::to_string))
-            .ok_or_else(|| CinlumError::Protocol {
-                message: "Plex profile has no user ID.".into(),
-            })?;
+        let id = home_user_id(&user)?;
         let response = self
             .write_http
             .post(format!(
@@ -478,13 +465,7 @@ impl PlexClient {
         owner: bool,
     ) -> Result<()> {
         let user = self.home_user_record(account_token, uuid).await?;
-        let id = user["id"]
-            .as_i64()
-            .map(|id| id.to_string())
-            .or_else(|| user["id"].as_str().map(str::to_string))
-            .ok_or_else(|| CinlumError::Protocol {
-                message: "Plex profile has no user ID.".into(),
-            })?;
+        let id = home_user_id(&user)?;
         let request = if owner {
             self.write_http
                 .put(format!(
@@ -792,6 +773,10 @@ impl PlexClient {
         let Some(guid) = local["MediaContainer"]["Metadata"]
             .as_array()
             .and_then(|v| v.first())
+            .filter(|row| {
+                row.get("ratingKey")
+                    .is_none_or(|key| key.as_str() == Some(item_id))
+            })
             .and_then(|v| v["guid"].as_str())
             .and_then(|guid| guid.strip_prefix("plex://"))
         else {
@@ -2242,7 +2227,6 @@ impl PlexClient {
             "{}/api/servers/{}/shared_servers",
             self.account_base, server.machine_id
         );
-        let home_users_url = format!("{}/api/v2/home/users", self.account_base);
         let catalog_url = format!("{}/api/servers/{}", self.account_base, server.machine_id);
         let (sessions_res, acts_res, hist_res, accts_res, libs_res, home_res, shared_res,catalog_res) = tokio::join!(
             self.get_json_with_server(server, "/status/sessions"),
@@ -2253,7 +2237,7 @@ impl PlexClient {
             ),
             self.get_json(server, "/accounts"),
             self.get_libraries(server),
-            self.get_plex_tv_json(&home_users_url, account_token),
+            self.home_members(account_token),
             self.get_plex_tv_text(&shared_servers_url, account_token),
             self.get_plex_tv_text(&catalog_url, account_token),
         );
@@ -2332,14 +2316,13 @@ impl PlexClient {
         let mut seen_user_ids = std::collections::HashSet::<String>::new();
 
         if let Ok(home_json) = home_res
-            && let Some(arr) = home_json["users"].as_array()
+            && let Some(arr) = home_rows(&home_json)
         {
             for u in arr {
-                let uid = u["id"].as_i64().map(|n| n.to_string()).unwrap_or_default();
+                let uid = home_user_id(u).unwrap_or_default();
                 seen_user_ids.insert(uid.clone());
                 let is_admin = u["admin"].as_bool().unwrap_or(false);
                 let is_restricted = u["restricted"].as_bool().unwrap_or(false);
-                let _is_guest = u["guest"].as_bool().unwrap_or(false);
                 let shared = shared_map.get(&uid);
                 users.push(AdminManagedUser {
                     user_id: uid,
@@ -2421,18 +2404,6 @@ impl PlexClient {
             total_history_count,
             history_loaded,
         })
-    }
-
-    async fn get_plex_tv_json(&self, url: &str, token: &str) -> Result<Value> {
-        Ok(self
-            .http
-            .get(url)
-            .headers(self.base_headers(Some(token)))
-            .send()
-            .await?
-            .error_for_status()?
-            .json::<Value>()
-            .await?)
     }
 
     async fn get_plex_tv_text(&self, url: &str, token: &str) -> Result<String> {
@@ -2595,6 +2566,13 @@ impl PlexClient {
         server: &ServerConnection,
         user_id: &str,
     ) -> Result<()> {
+        if !user_id.bytes().all(|byte| byte.is_ascii_digit())
+            || !user_id.parse::<i64>().is_ok_and(|id| id > 0)
+        {
+            return Err(CinlumError::InvalidInput {
+                message: "Select a Plex Home user.".into(),
+            });
+        }
         let url = format!("{}/api/v2/home/users/{}", self.account_base, user_id);
         let response = self
             .write_http
@@ -3427,6 +3405,20 @@ fn plex_part_url(base: &str, part_key: &str, token: &str) -> Result<String> {
     Ok(media.into())
 }
 
+fn home_rows(response: &Value) -> Option<&Vec<Value>> {
+    response["users"].as_array().or_else(|| response.as_array())
+}
+
+fn home_user_id(user: &Value) -> Result<String> {
+    user["id"]
+        .as_i64()
+        .map(|id| id.to_string())
+        .or_else(|| user["id"].as_str().map(str::to_string))
+        .ok_or_else(|| CinlumError::Protocol {
+            message: "Plex profile has no user ID.".into(),
+        })
+}
+
 fn plex_flag(value: &Value) -> bool {
     value
         .as_bool()
@@ -4059,8 +4051,7 @@ mod detail_loading_tests {
         task.await.unwrap();
     }
 
-    #[tokio::test]
-    async fn dashboard_artwork_follows_the_serving_route_and_keeps_uncounted_history() {
+    async fn dashboard_fixture(home: &str, shares: &str) -> (AdminDashboardSnapshot, String) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let route = format!("http://{}", listener.local_addr().unwrap());
         let mut server = fixture_server("http://127.0.0.1:1".into());
@@ -4089,8 +4080,9 @@ mod detail_loading_tests {
                         r#"{"MediaContainer":{"Directory":[{"key":"1","title":"Series","art":"/library"}]}}"#
                     }
                     "/activities" | "/accounts" => r#"{"MediaContainer":{"size":0}}"#,
-                    "/api/v2/home/users" => r#"{"users":[]}"#,
-                    "/api/servers/m/shared_servers" | "/api/servers/m" => "<MediaContainer/>",
+                    "/api/v2/home/users" => home,
+                    "/api/servers/m/shared_servers" => shares,
+                    "/api/servers/m" => "<MediaContainer/>",
                     _ => panic!("Unexpected dashboard request"),
                 };
                 socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
@@ -4108,6 +4100,47 @@ mod detail_loading_tests {
         })
         .await
         .unwrap();
+        (dashboard, route)
+    }
+
+    #[tokio::test]
+    async fn managed_user_deletion_requires_a_positive_decimal_id() {
+        let (server, task) =
+            plex_responses(vec![("DELETE /api/v2/home/users/7 ", "204 No Content", "")]).await;
+        let client = PlexClient::with_account_base(server.base_url.clone());
+        client.verified_base(&server).await.unwrap();
+        for id in ["", "0", "-1", "+1", "7/8", "7?x", "9223372036854775808"] {
+            assert!(matches!(
+                client.delete_managed_user(&server, id).await,
+                Err(CinlumError::InvalidInput { .. })
+            ));
+        }
+        client.delete_managed_user(&server, "7").await.unwrap();
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn dashboard_joins_home_members_to_shares_across_plex_response_formats() {
+        let shares = r#"<SharedServer userID="7" id="22" allowSync="1"/>"#;
+        for home in [
+            r#"{"users":[{"id":7,"uuid":"child","restricted":true}]}"#,
+            r#"{"users":[{"id":"7","uuid":"child","restricted":true}]}"#,
+            r#"[{"id":7,"uuid":"child","restricted":true}]"#,
+            r#"[{"id":"7","uuid":"child","restricted":true}]"#,
+        ] {
+            let (dashboard, _) = dashboard_fixture(home, shares).await;
+            assert_eq!(dashboard.users.len(), 1, "{home}");
+            let user = &dashboard.users[0];
+            assert_eq!(user.user_id, "7");
+            assert_eq!(user.uuid, "child");
+            assert!(user.is_managed && user.allow_sync);
+            assert_eq!(user.shared_server_id.as_deref(), Some("22"));
+        }
+    }
+
+    #[tokio::test]
+    async fn dashboard_artwork_follows_the_serving_route_and_keeps_uncounted_history() {
+        let (dashboard, route) = dashboard_fixture(r#"{"users":[]}"#, "<MediaContainer/>").await;
         assert!(dashboard.history_loaded);
         assert_eq!(dashboard.active_sessions[0].current_client, Some(false));
         assert_eq!(dashboard.active_sessions[1].current_client, None);
@@ -5842,6 +5875,26 @@ mod detail_loading_tests {
             read_fixture_headers(&mut reader)
         );
         assert!(request.ends_with("X-Fixture: yes\r\n\r\n"));
+    }
+
+    #[tokio::test]
+    async fn unrelated_local_artwork_metadata_never_reaches_the_catalog() {
+        let (server, task) = plex_responses(vec![(
+            "GET /library/metadata/7 ",
+            "200 OK",
+            r#"{"MediaContainer":{"Metadata":[{"ratingKey":"8","guid":"plex://movie/other"}]}}"#,
+        )])
+        .await;
+        let catalog = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", catalog.local_addr().unwrap());
+        let client = PlexClient::new("test".into());
+        tokio::select! {
+            _ = catalog.accept() => panic!("unexpected lookup for another local item"),
+            result = client.fallback_artwork_from(&server, "7", "thumb", "fixture", &base) => {
+                assert!(result.unwrap().is_none());
+            }
+        }
+        task.await.unwrap();
     }
 
     #[tokio::test]

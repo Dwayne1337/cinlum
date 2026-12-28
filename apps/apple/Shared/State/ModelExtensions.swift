@@ -56,6 +56,18 @@ extension SearchResults {
     }
 }
 
+enum WatchlistAction: Equatable {
+    case add, remove, refresh
+
+    init(feed: ExploreResult?, key: String) {
+        guard let saved = feed?.isSavedOnPlex(key) else {
+            self = .refresh
+            return
+        }
+        self = saved ? .remove : .add
+    }
+}
+
 extension ExploreResult {
     var suggestionRows: [CatalogRow] {
         rows.filter { $0.id != "plex-watchlist" && !$0.items.isEmpty }

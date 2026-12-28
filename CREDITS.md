@@ -894,12 +894,12 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [yeslogic-fontconfig-sys](https://github.com/yeslogic/fontconfig-rs) | 6.0.2 | MIT | [Texts](licenses/rust/yeslogic-fontconfig-sys-6.0.2/LICENSE) |
 | [yoke](https://github.com/unicode-org/icu4x) | 0.8.4 | Unicode-3.0 | [Texts](licenses/rust/yoke-0.8.4/LICENSE) |
 | [yoke-derive](https://github.com/unicode-org/icu4x) | 0.8.4 | Unicode-3.0 | [Texts](licenses/rust/yoke-derive-0.8.4/LICENSE) |
-| [zbus](https://github.com/z-galaxy/zbus/) | 5.19.0 | MIT | [Texts](licenses/rust/zbus-5.19.0/LICENSE) |
-| [zbus](https://github.com/z-galaxy/zbus/) | 6.8.0 | MIT | [Texts](licenses/rust/zbus-6.8.0/LICENSE) |
+| [zbus](https://github.com/z-galaxy/zbus/) | 5.19.1 | MIT | [Texts](licenses/rust/zbus-5.19.1/LICENSE) |
+| [zbus](https://github.com/z-galaxy/zbus/) | 6.9.0 | MIT | [Texts](licenses/rust/zbus-6.9.0/LICENSE) |
 | [zbus-lockstep](https://github.com/luukvanderduim/zbus-lockstep) | 0.5.2 | MIT | [Texts](licenses/rust/zbus-lockstep-0.5.2/LICENSE-MIT) |
 | [zbus-lockstep-macros](https://github.com/luukvanderduim/zbus-lockstep) | 0.5.2 | MIT | [Texts](licenses/rust/zbus-lockstep-macros-0.5.2/LICENSE-MIT) |
-| [zbus_macros](https://github.com/z-galaxy/zbus/) | 5.19.0 | MIT | [Texts](licenses/rust/zbus_macros-5.19.0/LICENSE) |
-| [zbus_macros](https://github.com/z-galaxy/zbus/) | 6.8.0 | MIT | [Texts](licenses/rust/zbus_macros-6.8.0/LICENSE) |
+| [zbus_macros](https://github.com/z-galaxy/zbus/) | 5.19.1 | MIT | [Texts](licenses/rust/zbus_macros-5.19.1/LICENSE) |
+| [zbus_macros](https://github.com/z-galaxy/zbus/) | 6.9.0 | MIT | [Texts](licenses/rust/zbus_macros-6.9.0/LICENSE) |
 | [zbus_names](https://github.com/z-galaxy/zbus/) | 4.3.5 | MIT | [Texts](licenses/rust/zbus_names-4.3.5/LICENSE) |
 | [zbus_utils](https://github.com/z-galaxy/zbus/) | 6.2.0 | MIT | [Texts](licenses/rust/zbus_utils-6.2.0/LICENSE) |
 | [zbus_xml](https://github.com/z-galaxy/zbus/) | 5.2.1 | MIT | [Texts](licenses/rust/zbus_xml-5.2.1/LICENSE) |
