@@ -49,6 +49,19 @@ class AndroidCreditStorageTests(unittest.TestCase):
         self.assertNotIn(":app:dependencies", args)
         self.assertNotIn("--write-locks", args)
 
+    def test_rejects_lock_refresh_with_resolved_inventory(self):
+        resolved = self.root / "resolved.json"
+        resolved.write_text(json.dumps([self.package("fixture")]), encoding="utf-8")
+        argv = ["android-credits.py", "--write", "--write-locks", "--resolved", str(resolved)]
+        with mock.patch.object(CREDITS.sys, "argv", argv), mock.patch.object(CREDITS, "resolve") as resolve:
+            with mock.patch.object(CREDITS.sys, "stderr", new_callable=io.StringIO) as stderr:
+                with self.assertRaises(SystemExit) as error:
+                    CREDITS.main()
+        self.assertEqual(error.exception.code, 2)
+        self.assertIn("--resolved", stderr.getvalue().splitlines()[-1])
+        resolve.assert_not_called()
+        self.assertFalse((self.root / "licenses/android-dependencies.json").exists())
+
     def archive(self, filename, entries):
         path = self.root / filename
         with zipfile.ZipFile(path, "w") as archive:

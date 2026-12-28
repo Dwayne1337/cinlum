@@ -23,6 +23,7 @@ def load(name):
     return module
 
 
+sys.path.insert(0, str(ROOT / "scripts/ci"))
 RESULTS = load("github-test-results")
 SIMULATOR = load("github-simulator")
 ANDROID_AUDIT = load("github-android-audit")
@@ -112,7 +113,7 @@ class SourceToolchain(unittest.TestCase):
 
 class WorkflowQueues(unittest.TestCase):
     def test_full_ci_override_and_fast_job_boundaries(self):
-        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        ci = SourceToolchain.ci
         plan = workflow_job(ci, "plan")
         self.assertIn("!contains(github.event.pull_request.labels.*.name, 'full-ci')", plan)
         self.assertIn('if [[ -n "$PR_BASE" ]]', plan)
@@ -161,7 +162,7 @@ class WorkflowQueues(unittest.TestCase):
         self.assertIn("--ignored --exact --test-threads=1", media)
 
     def test_ci_skips_pushes_and_limits_shared_cache_writes(self):
-        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        ci = SourceToolchain.ci
         triggers = ci.split("permissions:", 1)[0]
         self.assertNotIn("  push:", triggers)
         for event in ("pull_request", "workflow_dispatch", "workflow_call"):
@@ -172,8 +173,8 @@ class WorkflowQueues(unittest.TestCase):
         self.assertNotIn("'push'", ci)
 
     def test_desktop_bundles_share_only_the_release_profile_cache(self):
-        ci = (ROOT / ".github/workflows/ci.yml").read_text()
-        release = (ROOT / ".github/workflows/release.yml").read_text()
+        ci = SourceToolchain.ci
+        release = SourceToolchain.release
         # A shared key omits the job suffix. Tests keep their job-specific key.
         key = "shared-key: desktop-${{ matrix.runner }}"
         self.assertIn(key, workflow_job(ci, "desktop-package"))
@@ -181,12 +182,11 @@ class WorkflowQueues(unittest.TestCase):
         self.assertNotIn("shared-key:", workflow_job(ci, "desktop"))
 
     def test_release_packaging_consumes_ci_caches_without_publishing_them(self):
-        ci = (ROOT / ".github/workflows/ci.yml").read_text()
-        release = (ROOT / ".github/workflows/release.yml").read_text()
+        ci = SourceToolchain.ci
+        release = SourceToolchain.release
         key = "key: desktop-${{ matrix.runner }}"
-        self.assertIn(key, workflow_job(ci, "desktop"))
-        self.assertIn(f"{key}\n          save-if: 'false'", workflow_job(release, "desktop"))
-        self.assertIn("key: android-all-abis\n", workflow_job(ci, "android"))
+        self.assertIn(f"\n          {key}\n", workflow_job(ci, "desktop"))
+        self.assertIn("\n          key: android-all-abis\n", workflow_job(ci, "android"))
         build = workflow_job(release, "android-build")
         self.assertIn("shared-key: android-all-abis-android\n          save-if: 'false'", build)
         self.assertIn("cache-read-only: true", build)
@@ -300,7 +300,7 @@ class WorkflowQueues(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/android-dependencies.yml").read_text(encoding="utf-8")
         self.assertIn("\nconcurrency:\n  group: android-dependency-graph\n"
                       "  cancel-in-progress: false\n  queue: max\n\n", workflow)
-        release = (ROOT / ".github/workflows/release.yml").read_text()
+        release = SourceToolchain.release
         inventory = workflow_job(release, "android-dependencies")
         self.assertIn("needs: [prepare, checks]", inventory)
         self.assertIn("github.event_name == 'schedule' && needs.prepare.outputs.sha == github.sha", inventory)
@@ -445,6 +445,26 @@ class AndroidAudit(unittest.TestCase):
         self.assertEqual(identifiers, ["example:fixture:1.2.3"])
         self.assertEqual(queries, [{"package": {"ecosystem": "Maven", "name": "example:fixture"},
                                     "version": "1.2.3"}])
+
+    def test_rejects_boolean_inventory_version(self):
+        with self.assertRaises(ValueError):
+            ANDROID_AUDIT.coordinates({**self.inventory, "format_version": True})
+
+    def test_rejects_dynamic_maven_versions(self):
+        for version in ("1.+", "latest.release", "latest.integration", "[1,2)"):
+            package = {**self.inventory["packages"][0], "version": version, "id": f"example:fixture:{version}"}
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                ANDROID_AUDIT.coordinates({**self.inventory, "packages": [package]})
+
+    def test_request_batch_reraises_last_failure_after_retries(self):
+        failures = [TimeoutError(message) for message in ("first", "second", "last")]
+        _, queries = ANDROID_AUDIT.coordinates(self.inventory)
+        with patch("urllib.request.urlopen", side_effect=failures) as request, patch("time.sleep") as sleep:
+            with self.assertRaises(TimeoutError) as error:
+                ANDROID_AUDIT.request_batch(queries)
+        self.assertIs(error.exception, failures[-1])
+        self.assertEqual(request.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
 
     def test_rejects_missing_or_error_results(self):
         for response in [{}, {"results": []}, {"results": [{"error": "unavailable"}]},

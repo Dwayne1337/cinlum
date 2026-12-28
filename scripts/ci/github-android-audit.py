@@ -8,24 +8,16 @@ import time
 import urllib.error
 import urllib.request
 
+from android_inventory import inventory_packages
+
 ROOT = Path(__file__).resolve().parents[2]
 ENDPOINT = "https://api.osv.dev/v1/querybatch"
 
 
 def coordinates(inventory):
-    packages = inventory.get("packages")
-    if inventory.get("format_version") != 1 or not isinstance(packages, list) or not packages:
-        raise ValueError("Android dependency inventory is missing or has an unsupported format")
     queries = []
     identifiers = []
-    for package in packages:
-        fields = [package.get(key) for key in ("group", "name", "version")]
-        if not all(isinstance(value, str) and value.strip() for value in fields):
-            raise ValueError("Android dependency inventory contains an incomplete Maven coordinate")
-        group, name, version = fields
-        identifier = ":".join(fields)
-        if package.get("id") != identifier or identifier in identifiers:
-            raise ValueError("Android dependency inventory contains a mismatched or duplicate coordinate")
+    for identifier, (group, name, version), _ in inventory_packages(inventory):
         identifiers.append(identifier)
         queries.append({"package": {"ecosystem": "Maven", "name": f"{group}:{name}"}, "version": version})
     return identifiers, queries
@@ -51,7 +43,6 @@ def request_batch(queries):
             if attempt == 2:
                 raise
             time.sleep(2 ** (attempt + 1))
-    raise RuntimeError("OSV request did not complete")
 
 
 def audit(inventory, query=request_batch):

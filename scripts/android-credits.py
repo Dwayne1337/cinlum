@@ -158,6 +158,8 @@ def main():
     parser.add_argument("--write-locks", action="store_true", help="Refresh Gradle locks with --write")
     parser.add_argument("--resolved", type=Path, help="Use an already exported temporary Gradle inventory")
     args = parser.parse_args()
+    if args.write_locks and args.resolved:
+        parser.error("--write-locks cannot refresh Gradle locks with --resolved")
     if args.write_locks and not args.write:
         parser.error("--write-locks requires --write")
     with tempfile.TemporaryDirectory(prefix="cinlum-android-credits-") as temporary:
