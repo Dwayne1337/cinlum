@@ -57,7 +57,16 @@ impl RenderSize {
     }
 
     #[cfg(any(test, target_os = "macos"))]
-    fn next_render_deadline(&self, now: Instant, redraw_pending: bool) -> Option<Duration> {
+    fn next_render_deadline(
+        &self,
+        now: Instant,
+        redraw_pending: bool,
+        loading: bool,
+    ) -> Option<Duration> {
+        // FILE_LOADED wakes the renderer. Until then it cannot settle a resize.
+        if loading {
+            return None;
+        }
         let resize = self
             .pending
             .map(|(_, since)| Self::SETTLE.saturating_sub(now.duration_since(since)));
@@ -620,23 +629,24 @@ fn failed_paused_target_schedules_a_retry_without_another_callback() {
     let dirty = AtomicBool::new(false);
     let redraw = AtomicBool::new(false);
     let pending = || redraw.load(Ordering::Acquire);
-    assert_eq!(size.next_render_deadline(now, pending()), None);
+    assert_eq!(size.next_render_deadline(now, pending(), false), None);
     assert_eq!(frame_target(None, &dirty, &redraw), None);
     let retry = size
-        .next_render_deadline(now, pending())
+        .next_render_deadline(now, pending(), false)
         .expect("a paused target failure cannot wait indefinitely for an mpv callback");
     assert!(!retry.is_zero(), "persistent failure must not spin");
     assert!(!size.update((960, 540), true, now));
     let settled = now + RenderSize::SETTLE;
     assert_eq!(
-        size.next_render_deadline(settled, pending()),
+        size.next_render_deadline(settled, pending(), false),
         Some(Duration::ZERO)
     );
+    assert_eq!(size.next_render_deadline(settled, false, true), None);
     assert!(size.update((960, 540), true, settled));
     assert!(dirty.swap(false, Ordering::AcqRel));
     assert!(redraw.swap(false, Ordering::AcqRel));
     assert_eq!(frame_target(Some(7), &dirty, &redraw), Some(7));
-    assert_eq!(size.next_render_deadline(settled, pending()), None);
+    assert_eq!(size.next_render_deadline(settled, pending(), false), None);
 }
 
 struct RenderCore {
@@ -818,8 +828,8 @@ impl RenderCore {
             }
             let timeout = self.render_size.lock().unwrap().next_render_deadline(
                 Instant::now(),
-                self.redraw_requested.load(Ordering::Acquire)
-                    && !self.media_loading.load(Ordering::Acquire),
+                self.redraw_requested.load(Ordering::Acquire),
+                self.media_loading.load(Ordering::Acquire),
             );
             self.signal.wait(timeout);
         }
