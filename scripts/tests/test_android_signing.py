@@ -69,6 +69,17 @@ class ApkSignerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "different APK"):
                 signing.validate_identity(identity, apk)
 
+    def test_rejects_invalid_schema_version_with_matching_apk(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            apk = Path(temporary) / "app.apk"
+            apk.write_bytes(b"signed fixture")
+            identity = {"schema_version": 1, "certificate_sha256": CERTIFICATE,
+                        "apk_sha256": signing.sha256_file(apk)}
+            self.assertEqual(signing.validate_identity(identity, apk), CERTIFICATE)
+            for version in (True, 1.0, 2):
+                with self.subTest(version=version), self.assertRaises(ValueError):
+                    signing.validate_identity({**identity, "schema_version": version}, apk)
+
     def test_incomplete_or_unrecognized_sidecar_fails_closed(self):
         for identity in (None, {}, {"schema_version": True}, {"schema_version": 2},
                          {"schema_version": 1, "certificate_sha256": CERTIFICATE, "apk_sha256": "b" * 64, "extra": 1}):

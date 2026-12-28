@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest import mock
 
@@ -480,11 +479,9 @@ class AttestationAndAPITests(unittest.TestCase):
     def test_duplicate_json_and_checksum_entries_fail_closed(self):
         with self.assertRaisesRegex(ValueError, "Duplicate JSON"):
             FINALIZE.parse_json('{"build": 1, "build": 2}')
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "SHA256SUMS"
-            path.write_text(("0" * 64 + "  file.zip\n") * 2, encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "duplicate release checksum"):
-                FINALIZE.verify_checksums(path.read_bytes(), {"file.zip": "0" * 64})
+        duplicate = (b"0" * 64 + b"  file.zip\n") * 2
+        with self.assertRaisesRegex(ValueError, "duplicate release checksum"):
+            FINALIZE.verify_checksums(duplicate, {"file.zip": "0" * 64})
 
 
 if __name__ == "__main__":

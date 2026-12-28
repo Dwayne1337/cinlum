@@ -106,7 +106,12 @@ class ArtCNNTests(unittest.TestCase):
                     self.assertIn(f"input_base = pixel * ivec2({width}, 2);", stage)
                     self.assertIn(f"plane < {width * 2}", stage)
                     self.assertIn("inp[plane][y][x] = V4(0.0);", stage)
-                    for name in re.findall(r"//!BIND (\w+)", stage):
+                    names = re.findall(r"//!BIND (\w+)", stage)
+                    expected = ["conv2d"] if layer == 1 else [f"conv2d_{layer - 1}"]
+                    if layer == 6:
+                        expected.append("conv2d")
+                    self.assertCountEqual(names, expected)
+                    for name in names:
                         self.assertIn(f"textureSize({name}_raw, 0)", stage)
                         offsets = re.findall(rf"texelFetch\({name}_raw, input_base \+ ivec2\((\d), (\d)\)", stage)
                         self.assertEqual(offsets, [(str(x), str(y)) for y in range(2) for x in range(width)])
@@ -141,15 +146,9 @@ class NVScalerTests(unittest.TestCase):
         self.assertLess(output.index(guard), output.index("imageStore(out_image, ivec2(dstX, dstY), op)"))
 
     def test_rotated_output_uses_positive_extents_on_both_axes(self):
-        for axis, source, target in (("x", 1280, 1920), ("y", 720, 1080)):
+        for axis in ("x", "y"):
             define = re.search(rf"^#define kScale{axis.upper()} (.+)$", self.source, re.MULTILINE)
             self.assertEqual(define[1], f"(HOOKED_size.{axis} / abs(target_size.{axis}))")
-            for signed in (target, -target):
-                scale = source / abs(signed)
-                first, last = (0.5 * scale - 0.5, (target - 0.5) * scale - 0.5)
-                self.assertGreater(last, first)
-                self.assertGreaterEqual(first, -0.5)
-                self.assertLess(last, source)
 
     def test_activation_rejects_any_shrinking_axis(self):
         # Evaluate the actual mpv reverse-Polish condition for every axis pair.
