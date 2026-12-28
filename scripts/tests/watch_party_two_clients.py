@@ -11,6 +11,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -240,11 +241,23 @@ def start_media_server(root):
                 data = clip.read_bytes()
                 total = len(data)
                 start, end = 0, total - 1
-                ranged = self.headers.get('Range', '').startswith('bytes=')
-                if ranged:
-                    low, high = self.headers['Range'][6:].split('-', 1)
-                    start = int(low or 0)
-                    end = min(int(high) if high else end, end)
+                ranged = re.fullmatch(r'bytes=([0-9]*)-([0-9]*)', self.headers.get('Range', ''))
+                if ranged and any(ranged.groups()):
+                    low, high = ranged.groups()
+                    if low:
+                        start = int(low)
+                        if high:
+                            end = min(int(high), end)
+                    else:
+                        start = max(0, total - int(high))
+                    if start > end:
+                        self.send_response(416)
+                        self.send_header('Content-Range', f'bytes */{total}')
+                        self.send_header('Content-Length', '0')
+                        self.end_headers()
+                        return
+                else:
+                    ranged = False
                 data = data[start:end + 1]
                 self.send_response(206 if ranged else 200)
                 self.send_header('Content-Type', 'video/mp4')

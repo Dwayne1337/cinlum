@@ -1,8 +1,10 @@
-"""Passive watch party fixtures. No client, relay or media server is started."""
+"""Isolated watch party fixtures. No real player or relay is started."""
 
 import contextlib
 import importlib.util
 import io
+import http.client
+import tempfile
 from pathlib import Path
 import subprocess
 import threading
@@ -15,6 +17,38 @@ SPEC.loader.exec_module(party)
 
 
 class WatchPartyTests(unittest.TestCase):
+    def test_media_byte_ranges(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(subprocess, "run"):
+            root = Path(directory)
+            (root / "clip.mp4").write_bytes(b"0123456789")
+            server = party.start_media_server(root)
+            try:
+                for header, status, content_range, expected in [
+                    (None, 200, None, b"0123456789"),
+                    ("2-4", 206, "bytes 2-4/10", b"234"),
+                    ("7-", 206, "bytes 7-9/10", b"789"),
+                    ("8-15", 206, "bytes 8-9/10", b"89"),
+                    ("-3", 206, "bytes 7-9/10", b"789"),
+                    ("-20", 206, "bytes 0-9/10", b"0123456789"),
+                    ("-0", 416, "bytes */10", b""),
+                    ("10-", 416, "bytes */10", b""),
+                    ("8-5", 416, "bytes */10", b""),
+                ]:
+                    with self.subTest(header=header):
+                        conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+                        try:
+                            headers = {"Range": f"bytes={header}"} if header else {}
+                            conn.request("GET", "/clip.mp4", headers=headers)
+                            response = conn.getresponse()
+                            self.assertEqual(response.status, status)
+                            self.assertEqual(response.getheader("Content-Range"), content_range)
+                            self.assertEqual(response.read(), expected)
+                        finally:
+                            conn.close()
+            finally:
+                server.shutdown()
+                server.server_close()
+
     def client(self, name):
         client = party.Client.__new__(party.Client)
         client.root = Path(name)
