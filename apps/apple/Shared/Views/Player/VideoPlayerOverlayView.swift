@@ -973,7 +973,7 @@ struct VideoPlayerOverlayView: View {
                 }
             }
             Slider(value: Binding(get: { player.videoZoom }, set: { player.setZoom($0, notify: false) }),
-                   in: 0.5...3, step: 0.05).accessibilityLabel("Video zoom")
+                   in: PlaybackDefaults.overlayZoomRange, step: 0.05).accessibilityLabel("Video zoom")
             Divider()
             LabeledContent("Speed") {
                 Picker("Speed", selection: Binding(get: { player.playbackSpeed }, set: setSpeed)) {
@@ -1019,7 +1019,8 @@ struct VideoPlayerOverlayView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("Zoom: \(Int(player.videoZoom * 100))%").font(.caption)
-                CinlumSlider(value: Binding(get: { player.videoZoom }, set: { player.setZoom($0) }), range: 0.5...2.0)
+                CinlumSlider(value: Binding(get: { player.videoZoom }, set: { player.setZoom($0) }),
+                             range: PlaybackDefaults.overlayZoomRange)
             }
 
             #if os(macOS)

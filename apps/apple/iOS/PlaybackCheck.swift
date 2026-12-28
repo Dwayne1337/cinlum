@@ -153,8 +153,9 @@ struct PlaybackCheck: View {
                                 audioOnly: false, hasAudio: v.audioCodec != nil)
             if await check(sample, key) { passed += 1 }
         }
-        status = "Passed \(passed) of \(choices.count) versions"
-        log("complete \(passed)/\(choices.count)")
+        let summary = FormatScan.summary(passed: passed, total: choices.count, unit: "versions")
+        status = summary.status
+        log(summary.log)
     }
 
     @MainActor private func run() async {
@@ -199,8 +200,9 @@ struct PlaybackCheck: View {
                 if await check(sample, key) { passed += 1; break }
             }
         }
-        status = "Passed \(passed) of \(keys.count) checks"
-        log("complete \(passed)/\(keys.count)")
+        let summary = FormatScan.summary(passed: passed, total: keys.count, unit: "checks")
+        status = summary.status
+        log(summary.log)
     }
 
     @MainActor private func check(_ sample: Sample, _ key: String) async -> Bool {
