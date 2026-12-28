@@ -559,17 +559,7 @@ impl ExploreClient {
         rating_key: &str,
         add: bool,
     ) -> Result<()> {
-        self.toggle_plex_watchlist_at(&self.watchlist_base, plex_token, rating_key, add)
-            .await
-    }
-
-    async fn toggle_plex_watchlist_at(
-        &self,
-        base: &str,
-        plex_token: &str,
-        rating_key: &str,
-        add: bool,
-    ) -> Result<()> {
+        let base = &self.watchlist_base;
         let action = if add {
             "addToWatchlist"
         } else {
@@ -1260,9 +1250,9 @@ mod browse_tests {
                 }
             }
         });
-        let client = ExploreClient::new();
+        let client = ExploreClient::with_watchlist_base(base);
         for add in [true, false] {
-            let toggle = || client.toggle_plex_watchlist_at(&base, "fixture", "42", add);
+            let toggle = || client.toggle_plex_watchlist("fixture", "42", add);
             assert!(matches!(
                 toggle().await,
                 Err(crate::error::CinlumError::Protocol { .. })

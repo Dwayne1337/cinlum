@@ -114,7 +114,7 @@ where
     F: FnMut(i32, i32) -> Fut,
     Fut: Future<Output = Result<LibraryPage>>,
 {
-    collect_all_pages_with_preview(page_size, fetch, |_| {}).await
+    collect_all_pages_with_concurrency(page_size, DEFAULT_PAGE_CONCURRENCY, fetch, |_| {}).await
 }
 
 /// Keep provider evidence separate from the media IDs exposed to playback.
@@ -175,19 +175,6 @@ where
 
 /// Deliver only the first page to an artwork prefetcher; the caller still receives
 /// metadata as one complete snapshot, preserving the final scrollbar extent.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) async fn collect_all_pages_with_preview<F, Fut>(
-    page_size: i32,
-    fetch: F,
-    preview: impl FnOnce(&[crate::MediaItem]),
-) -> Result<LibraryPage>
-where
-    F: FnMut(i32, i32) -> Fut,
-    Fut: Future<Output = Result<LibraryPage>>,
-{
-    collect_all_pages_with_concurrency(page_size, DEFAULT_PAGE_CONCURRENCY, fetch, preview).await
-}
-
 pub(crate) async fn collect_all_pages_with_concurrency<F, Fut>(
     page_size: i32,
     concurrency: usize,
@@ -741,8 +728,9 @@ mod tests {
             for settles in [true, false] {
                 let mut attempts = 0;
                 let mut previews = 0;
-                let result = collect_all_pages_with_preview(
+                let result = collect_all_pages_with_concurrency(
                     10,
+                    DEFAULT_PAGE_CONCURRENCY,
                     |offset, limit| {
                         if offset == 0 {
                             attempts += 1;
@@ -804,8 +792,9 @@ mod tests {
     #[tokio::test]
     async fn first_page_artwork_is_available_before_remaining_metadata() {
         let previewed = std::cell::Cell::new(false);
-        let snapshot = collect_all_pages_with_preview(
+        let snapshot = collect_all_pages_with_concurrency(
             2,
+            DEFAULT_PAGE_CONCURRENCY,
             |offset, _| {
                 if offset > 0 {
                     assert!(previewed.get(), "artwork starts before more pages");

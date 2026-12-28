@@ -304,8 +304,15 @@ impl PlexClient {
     }
 
     async fn home_members(&self, token: &str) -> Result<Value> {
-        self.get_plex_tv_json(&format!("{}/api/v2/home/users", self.account_base), token)
-            .await
+        Ok(self
+            .http
+            .get(format!("{}/api/v2/home/users", self.account_base))
+            .headers(self.base_headers(Some(token)))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?)
     }
 
     pub async fn get_home_users(&self, auth_token: &str) -> Result<Vec<UserProfile>> {
@@ -2397,18 +2404,6 @@ impl PlexClient {
             total_history_count,
             history_loaded,
         })
-    }
-
-    async fn get_plex_tv_json(&self, url: &str, token: &str) -> Result<Value> {
-        Ok(self
-            .http
-            .get(url)
-            .headers(self.base_headers(Some(token)))
-            .send()
-            .await?
-            .error_for_status()?
-            .json::<Value>()
-            .await?)
     }
 
     async fn get_plex_tv_text(&self, url: &str, token: &str) -> Result<String> {
