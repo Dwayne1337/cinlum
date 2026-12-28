@@ -2029,6 +2029,11 @@ pub struct SecondaryData {
 const WATCHLIST: &str = "plex-watchlist";
 
 impl SecondaryData {
+    pub fn sync_room(&mut self, queue: &mut VideoQueue, current: Option<WatchTogetherRoomState>) {
+        queue.reconcile_room(current.as_ref());
+        self.wt_state = current;
+    }
+
     pub fn creating_room(&self) -> bool {
         matches!(self.room_request, Some(RoomRequest::Creating))
     }
@@ -2815,18 +2820,35 @@ fn watchlist_failure_keeps_saved_titles_and_successful_empty_clears_them() {
 pub struct PersonViewState {
     pub detail: cinlum_core::PersonDetail,
     pub source_server: Option<String>,
+    pub lookup_id: u64,
     pub loading: bool,
     pub error: Option<String>,
 }
 
 impl PersonViewState {
-    pub fn begin_lookup(&mut self) -> bool {
+    pub fn begin_lookup(&mut self, lookup_id: u64) -> bool {
         if self.loading || (self.error.is_none() && !self.detail.library_incomplete) {
             return false;
         }
         self.error = None;
+        self.lookup_id = lookup_id;
         self.loading = true;
         true
+    }
+
+    pub fn finish_lookup(
+        &mut self,
+        lookup_id: u64,
+        response: Result<cinlum_core::PersonDetail, String>,
+    ) {
+        if self.lookup_id != lookup_id {
+            return;
+        }
+        self.loading = false;
+        match response {
+            Ok(detail) => self.detail = detail,
+            Err(error) => self.error = Some(error),
+        }
     }
 
     pub fn lookup_warning(&self) -> Option<&str> {
@@ -3286,17 +3308,6 @@ pub fn is_sidebar_item_visible(id: &str, settings: &AppSettings) -> bool {
         .any(|hidden| hidden == id || Some(hidden.as_str()) == legacy)
 }
 
-pub fn has_healthy_home_items(hubs: &[Hub], statuses: &[ServerStatus]) -> bool {
-    hubs.iter().any(|hub| {
-        is_home_hub(hub)
-            && hub.items.iter().any(|item| {
-                statuses
-                    .iter()
-                    .any(|status| status.server_id == item.server_id && status.error.is_none())
-            })
-    })
-}
-
 pub fn ordered_home_hubs(hubs: &[Hub], settings: &AppSettings) -> Vec<Hub> {
     let mut order_map: HashMap<&str, usize> = HashMap::new();
     for (idx, id) in settings.home_section_order.iter().enumerate() {
@@ -3497,9 +3508,8 @@ mod tests {
         assert!(data.dvr.recordings.is_empty() && !data.dvr_unavailable);
     }
 
-    #[test]
-    fn incomplete_person_lookup_preserves_biography_during_retry() {
-        let mut view = PersonViewState {
+    fn incomplete_person_view() -> PersonViewState {
+        PersonViewState {
             detail: cinlum_core::PersonDetail {
                 person: cinlum_core::PersonCredit {
                     id: "1".into(),
@@ -3517,17 +3527,50 @@ mod tests {
                 library_incomplete: true,
             },
             source_server: None,
+            lookup_id: 0,
             loading: false,
             error: None,
-        };
+        }
+    }
+
+    #[test]
+    fn reopened_person_ignores_errors_from_the_previous_view() {
+        let mut first = incomplete_person_view();
+        assert!(first.begin_lookup(1));
+        let mut reopened = incomplete_person_view();
+        assert!(reopened.begin_lookup(2));
+        reopened.finish_lookup(first.lookup_id, Err("old request failed".into()));
+        assert!(reopened.loading && reopened.error.is_none());
+        reopened.finish_lookup(2, Err("current request failed".into()));
+        assert!(!reopened.loading);
+        assert_eq!(reopened.error.as_deref(), Some("current request failed"));
+    }
+
+    #[test]
+    fn reopened_person_keeps_newer_results_when_the_previous_view_finishes_last() {
+        let mut first = incomplete_person_view();
+        assert!(first.begin_lookup(1));
+        let mut reopened = incomplete_person_view();
+        assert!(reopened.begin_lookup(2));
+        let mut current = reopened.detail.clone();
+        current.biography = Some("Updated".into());
+        reopened.finish_lookup(2, Ok(current));
+        assert!(!reopened.loading && reopened.error.is_none());
+        reopened.finish_lookup(first.lookup_id, Ok(first.detail));
+        assert_eq!(reopened.detail.biography.as_deref(), Some("Updated"));
+    }
+
+    #[test]
+    fn incomplete_person_lookup_preserves_biography_during_retry() {
+        let mut view = incomplete_person_view();
         assert!(view.lookup_warning().is_some());
         assert!(!view.no_local_titles());
-        assert!(view.begin_lookup());
+        assert!(view.begin_lookup(1));
         assert_eq!(view.detail.biography.as_deref(), Some("Biography"));
-        assert!(!view.begin_lookup() && !view.no_local_titles());
+        assert!(!view.begin_lookup(2) && !view.no_local_titles());
         view.loading = false;
         view.detail.library_incomplete = false;
-        assert!(view.no_local_titles() && !view.begin_lookup());
+        assert!(view.no_local_titles() && !view.begin_lookup(2));
         view.detail.movies.push(search_item("movie"));
         assert!(!view.no_local_titles());
     }
@@ -4453,6 +4496,20 @@ mod tests {
     }
 
     #[test]
+    fn leaving_before_the_next_poll_releases_the_pending_queue_item() {
+        let mut data = SecondaryData::default();
+        let mut queue = VideoQueue::default();
+        data.sync_room(&mut queue, Some(host_room()));
+        queue.enqueue(search_item("queued"), false);
+        let id = queue.next().unwrap().id;
+        queue.activated(&VideoLaunch::queued(id, false, data.wt_state.as_ref()));
+        assert!(queue.next().is_none());
+        data.sync_room(&mut queue, None);
+        assert!(data.wt_state.is_none());
+        assert_eq!(queue.next().map(|entry| entry.id), Some(id));
+    }
+
+    #[test]
     fn queued_room_item_waits_for_relay_adoption() {
         let mut room = host_room();
         let mut queue = VideoQueue::default();
@@ -5074,23 +5131,6 @@ mod tests {
             }],
         };
 
-        let recent = make_hub("continue_watching", "continue", "Continue Watching");
-        let mut statuses = vec![ServerStatus {
-            server_id: "s2".into(),
-            server_name: "other".into(),
-            error: Some("Offline".into()),
-        }];
-        assert!(!has_healthy_home_items(
-            std::slice::from_ref(&recent),
-            &statuses
-        ));
-        statuses.push(ServerStatus {
-            server_id: "s1".into(),
-            server_name: "ok".into(),
-            error: None,
-        });
-        assert!(has_healthy_home_items(&[recent], &statuses));
-        assert!(!has_healthy_home_items(&[], &statuses));
         let hubs = vec![
             make_hub(
                 "continue_watching",

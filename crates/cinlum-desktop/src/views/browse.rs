@@ -470,16 +470,6 @@ pub fn render_person(
     super::scroll_page(this, "person-scroll", page, p, cx)
 }
 
-pub fn render_catalog_detail(
-    this: &CinlumApp,
-    key: &str,
-    p: Palette,
-    window: &gpui::Window,
-    cx: &mut Context<CinlumApp>,
-) -> AnyElement {
-    super::detail::render_catalog_detail(this, key, p, window, cx)
-}
-
 pub fn catalog_actions(
     this: &CinlumApp,
     key: &str,

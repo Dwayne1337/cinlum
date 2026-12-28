@@ -1,4 +1,4 @@
-use cinlum_core::{MediaItem, MediaType};
+use cinlum_core::{MediaItem, MediaType, ServerType};
 use gpui::{
     AnyElement, Context, ImageSource, ObjectFit, SharedString, div, img, linear_color_stop,
     linear_gradient, prelude::*, px, rgb, rgba,
@@ -24,6 +24,20 @@ fn backdrop_is_bounded_even_in_a_wide_or_short_window() {
     assert_eq!(banner_height(1200.0, 700.0), 448.0);
     assert_eq!(banner_height(800.0, 1000.0), 450.0);
     assert_eq!(banner_height(520.0, 500.0), 320.0);
+}
+
+fn favorite_label(provider: ServerType, favorite: bool) -> Option<&'static str> {
+    (provider != ServerType::Plex).then_some(if favorite { "Favorited" } else { "Favorite" })
+}
+
+#[test]
+fn detail_only_offers_favorites_on_supported_servers() {
+    for kind in [ServerType::Jellyfin, ServerType::Emby] {
+        assert_eq!(favorite_label(kind, false), Some("Favorite"));
+        assert_eq!(favorite_label(kind, true), Some("Favorited"));
+    }
+    assert_eq!(favorite_label(ServerType::Plex, false), None);
+    assert_eq!(favorite_label(ServerType::Plex, true), None);
 }
 
 pub fn render_detail(
@@ -116,7 +130,6 @@ fn render_detail_view(
     let target = dv.playback_target(item);
     let item_for_watched = item.clone();
     let (watched_label, next_watched) = dv.watched_action(item.is_watched);
-    let item_for_fav = item.clone();
     let download_target = target.clone().filter(|(item, _)| dv.can_download(item));
     let target = target.filter(|(item, _)| hero_can_play(item.media_type));
     let runtime = format_runtime_short(item.duration_ms);
@@ -182,18 +195,20 @@ fn render_detail_view(
                 )
                 .into_any_element()
             })
-            .child(secondary_icon_button(
-                "detail-fav",
-                Some("icons/heart.svg"),
-                if item.is_favorite {
-                    "Favorited"
-                } else {
-                    "Favorite"
+            .when_some(
+                favorite_label(item.server_type, item.is_favorite),
+                |actions, label| {
+                    let item = item.clone();
+                    actions.child(secondary_icon_button(
+                        "detail-fav",
+                        Some("icons/heart.svg"),
+                        label,
+                        p,
+                        move |app, _, cx| app.toggle_favorite(item.clone(), cx),
+                        cx,
+                    ))
                 },
-                p,
-                move |app, _, cx| app.toggle_favorite(item_for_fav.clone(), cx),
-                cx,
-            ))
+            )
             .when_some(
                 download_target,
                 |actions, (item_for_dl, download_version)| {

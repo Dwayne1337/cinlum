@@ -1579,7 +1579,7 @@ pub struct CinlumApp {
     pub page_scrollbar: ScrollbarState,
     pub row_scrolls: std::cell::RefCell<HashMap<String, gpui::ScrollHandle>>,
     pub person_views: HashMap<String, crate::state::PersonViewState>,
-    catalog_lookup_id: u64,
+    detail_lookup_id: u64,
     seerr_requests: crate::state::SeerrRequests,
     pub catalog_views: HashMap<String, crate::state::CatalogViewState>,
     pub detail_copy_groups: HashMap<(String, String), Vec<cinlum_core::ServerCopyRef>>,
@@ -1920,7 +1920,7 @@ impl CinlumApp {
             page_scrollbar: Default::default(),
             row_scrolls: Default::default(),
             person_views: HashMap::new(),
-            catalog_lookup_id: 0,
+            detail_lookup_id: 0,
             seerr_requests: crate::state::SeerrRequests::for_settings(&settings),
             catalog_views: HashMap::new(),
             detail_copy_groups: HashMap::new(),
@@ -6558,8 +6558,9 @@ impl CinlumApp {
     ) {
         let key = crate::state::person_detail_key(source.as_deref(), &person);
         self.navigate(Destination::PersonDetail { key: key.clone() }, cx);
+        let lookup_id = self.detail_lookup_id.wrapping_add(1);
         if let Some(view) = self.person_views.get_mut(&key) {
-            if !view.begin_lookup() {
+            if !view.begin_lookup(lookup_id) {
                 return;
             }
         } else {
@@ -6577,11 +6578,13 @@ impl CinlumApp {
                         library_incomplete: false,
                     },
                     source_server: source.clone(),
+                    lookup_id,
                     loading: true,
                     error: None,
                 },
             );
         }
+        self.detail_lookup_id = lookup_id;
         cx.notify();
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
@@ -6589,18 +6592,15 @@ impl CinlumApp {
         cx.spawn(async move |weak, cx| {
             let response = tk
                 .spawn(async move { engine.get_person_detail(source, person).await })
-                .await;
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|result| result.map_err(|e| e.to_string()));
             let _ = weak.update(cx, |app, cx| {
                 if app.active_profile.as_ref().map(|p| p.id.clone()) != profile {
                     return;
                 }
                 if let Some(view) = app.person_views.get_mut(&key) {
-                    view.loading = false;
-                    match response {
-                        Ok(Ok(detail)) => view.detail = detail,
-                        Ok(Err(e)) => view.error = Some(e.to_string()),
-                        Err(e) => view.error = Some(e.to_string()),
-                    }
+                    view.finish_lookup(lookup_id, response);
                 }
                 cx.notify();
             });
@@ -6638,8 +6638,8 @@ impl CinlumApp {
         let Some(view) = self.catalog_views.get_mut(&key).filter(|v| !v.loading) else {
             return;
         };
-        self.catalog_lookup_id = self.catalog_lookup_id.wrapping_add(1);
-        let lookup_id = self.catalog_lookup_id;
+        self.detail_lookup_id = self.detail_lookup_id.wrapping_add(1);
+        let lookup_id = self.detail_lookup_id;
         let revision = self.seerr_requests.begin_read();
         let config = self.seerr_requests.generation;
         let generation = self.profile_generation;
@@ -7390,7 +7390,8 @@ impl CinlumApp {
     }
 
     pub fn sync_wt_state(&mut self, cx: &mut Context<Self>) {
-        self.secondary.wt_state = self.engine.wt_state();
+        self.secondary
+            .sync_room(&mut self.video_queue, self.engine.wt_state());
         self.secondary
             .refresh_rooms(self.engine.wt_list_recent_rooms());
         cx.notify();
@@ -7399,10 +7400,9 @@ impl CinlumApp {
     fn poll_watch_together(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let events = self.engine.wt_drain_events();
         let current = self.engine.wt_state();
-        self.video_queue.reconcile_room(current.as_ref());
         let view_changed =
             crate::state::room_view_changed(self.secondary.wt_state.as_ref(), current.as_ref());
-        self.secondary.wt_state = current;
+        self.secondary.sync_room(&mut self.video_queue, current);
         for event in &events {
             match event.kind.as_str() {
                 "warning" | "error" | "closed" => {
@@ -9663,7 +9663,7 @@ impl Render for CinlumApp {
                         views::browse::render_person(self, key, p, cx)
                     }
                     Destination::CatalogDetail { key } => {
-                        views::browse::render_catalog_detail(self, key, p, window, cx)
+                        views::detail::render_catalog_detail(self, key, p, window, cx)
                     }
                     Destination::Library { .. } => views::library::render_library(self, p, cx),
                     Destination::Playlists => views::library::render_playlists(self, p, cx),

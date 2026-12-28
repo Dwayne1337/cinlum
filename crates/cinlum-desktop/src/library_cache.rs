@@ -910,12 +910,21 @@ async fn startup_load_shares_inflight_fetch_skips_fresh_cache_and_promotes_click
     fresh_startup
         .queue(&runtime, &engine, &server, "movies")
         .unwrap();
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(200), listener.accept())
-            .await
-            .is_err(),
-        "fresh cached libraries should not be re-fetched on startup"
-    );
+    let job = fresh_startup
+        .jobs
+        .get_mut(&(server.id.clone(), scope.key.clone()))
+        .unwrap()
+        .as_mut()
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::select! {
+            biased;
+            _ = listener.accept() => panic!("fresh cached library was re-fetched on startup"),
+            result = &mut job.task => result.unwrap(),
+        }
+    })
+    .await
+    .expect("fresh-cache startup job did not finish");
 
     // Once expired, clicking a queued library bypasses both the startup delay
     // and the background concurrency slot.
